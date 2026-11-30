@@ -1,5 +1,6 @@
 <script lang="ts">
-  // sección de una página secundaria (siempre dentro de DocPage: usa sus variables --doc-*). el id
+  // sección de una página secundaria (siempre dentro de DocPage: usa sus variables --doc-* y su
+  // .ui-doc-flow, que apila título y bloques con el hueco de la prosa). el id
   // es el ancla del índice; en las páginas con índice el título lleva su número, que sale de un
   // contador css y no de un prop: así una sección que la app intercala queda numerada sin pasar índices.
   import type { Snippet } from 'svelte';
@@ -7,7 +8,7 @@
   let { id, title, children }: { id: string; title: string; children: Snippet } = $props();
 </script>
 
-<section {id} class="ui-doc-section">
+<section {id} class="ui-doc-section ui-doc-flow">
   <h2>{title}</h2>
   {@render children()}
 </section>
@@ -16,8 +17,8 @@
   .ui-doc-section {
     scroll-margin-top: calc(var(--doc-gap-sm) + var(--safe-top, env(safe-area-inset-top, 0px)));
   }
+  /* el hueco entre secciones es de .ui-doc-main; aquí sólo el filete, a su misma distancia del título */
   .ui-doc-section + :global(.ui-doc-section) {
-    margin-top: var(--doc-section-gap);
     padding-top: var(--doc-section-gap);
     border-top: 1px solid var(--doc-rule);
   }
@@ -25,7 +26,6 @@
     display: flex;
     align-items: baseline;
     gap: 0.75rem;
-    margin: 0 0 0.9rem;
     font-size: 1.2rem;
     font-weight: 650;
     line-height: 1.25;

@@ -302,7 +302,6 @@
 
 <style>
   .ui-privacy-glance-label {
-    margin: 0 0 0.75rem;
     font-family: var(--doc-mono);
     font-size: 0.68rem;
     letter-spacing: 0.14em;
@@ -312,7 +311,6 @@
   .ui-privacy-glance {
     display: grid;
     gap: 0.6rem 1.75rem;
-    margin: 0;
     padding: 0;
     list-style: none;
     font-size: 0.9rem;
@@ -326,9 +324,9 @@
   }
   .ui-privacy-glance svg {
     flex: none;
+    /* alto de un renglón: el icono (cuadrado) queda centrado en la primera línea del texto */
     width: 1rem;
-    height: 1rem;
-    margin-top: 0.1rem;
+    height: 1lh;
     fill: none;
     stroke: var(--doc-accent);
     stroke-width: 2;

@@ -126,14 +126,15 @@
 
 <style>
   .ui-support-label {
-    margin: 0 0 0.5rem;
     font-family: var(--doc-mono);
     font-size: 0.68rem;
     letter-spacing: 0.14em;
     text-transform: uppercase;
     color: var(--doc-muted);
   }
+  /* en la columna del resumen: su ancho, no el de la tarjeta */
   .ui-support-mail {
+    align-self: flex-start;
     display: inline-flex;
     align-items: center;
     gap: 0.6rem;
@@ -158,7 +159,6 @@
     stroke-linejoin: round;
   }
   .ui-support-response {
-    margin: 0.45rem 0 0;
     font-size: 0.85rem;
     color: var(--doc-muted);
   }
@@ -205,7 +205,6 @@
     outline-offset: 2px;
   }
   details p {
-    margin: 0;
     padding: 0 2rem 1.1rem 0;
   }
 </style>

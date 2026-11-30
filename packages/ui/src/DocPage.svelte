@@ -125,14 +125,18 @@
 
   <main class="ui-doc-page">
     <div class="ui-doc-head">
-      {#if kicker}<p class="ui-doc-kicker">{kicker}</p>{/if}
-      <h1>{title}</h1>
-      {#if updatedDate && updatedLabel}
-        <p class="ui-doc-updated">
-          {strings.updated}: <time datetime={updatedDate.toISOString().slice(0, 10)}>{updatedLabel}</time>
-        </p>
-      {/if}
-      {#if intro}<div class="ui-doc-intro">{@render intro()}</div>{/if}
+      <div class="ui-doc-heading">
+        <div class="ui-doc-title">
+          {#if kicker}<p class="ui-doc-kicker">{kicker}</p>{/if}
+          <h1>{title}</h1>
+          {#if updatedDate && updatedLabel}
+            <p class="ui-doc-updated">
+              {strings.updated}: <time datetime={updatedDate.toISOString().slice(0, 10)}>{updatedLabel}</time>
+            </p>
+          {/if}
+        </div>
+        {#if intro}<div class="ui-doc-intro">{@render intro()}</div>{/if}
+      </div>
       {#if summary}<aside class="ui-doc-summary">{@render summary()}</aside>{/if}
     </div>
 
@@ -176,6 +180,7 @@
     --doc-cols-gap: 3.5rem;
     --doc-gap-sm: 1rem;
     --doc-section-gap: 2.25rem;
+    --doc-flow: 0.85rem;
     --doc-w: var(--doc-prose);
     --doc-rule: var(--ui-rule, var(--ui-border, color-mix(in srgb, currentColor 12%, transparent)));
     --doc-muted: var(--ui-text-muted, color-mix(in srgb, currentColor 65%, transparent));
@@ -186,17 +191,18 @@
     --doc-radius: var(--ui-radius, 0.5rem);
     display: flex;
     flex-direction: column;
+    align-items: center;
     min-height: 100dvh;
     padding-left: max(var(--doc-pad), var(--safe-left, env(safe-area-inset-left, 0px)));
     padding-right: max(var(--doc-pad), var(--safe-right, env(safe-area-inset-right, 0px)));
     color: var(--ui-text, inherit);
   }
 
+  /* las tres franjas, centradas por la columna de .ui-doc */
   .ui-doc-bar,
   .ui-doc-page,
   .ui-doc-foot {
     width: min(100%, var(--doc-w));
-    margin-inline: auto;
   }
 
   /* barra */
@@ -235,16 +241,31 @@
   /* cabecera */
   .ui-doc-page {
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2.75rem;
     padding: 2.75rem 0 4rem;
   }
+  /* cabecera en tres niveles, cada uno con su hueco: título (kicker, h1, fecha) → intro → resumen */
   .ui-doc-head {
-    margin-bottom: 2.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.75rem;
   }
   .ui-doc-head > * {
     max-width: var(--doc-prose);
   }
+  .ui-doc-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+  .ui-doc-title {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
   .ui-doc-kicker {
-    margin: 0 0 0.7rem;
     font-family: var(--doc-mono);
     font-size: 0.7rem;
     font-weight: 500;
@@ -253,7 +274,6 @@
     color: var(--doc-accent);
   }
   h1 {
-    margin: 0;
     font-size: clamp(1.75rem, 1.3rem + 1.8vw, 2.5rem);
     font-weight: 700;
     line-height: 1.1;
@@ -262,29 +282,26 @@
     text-wrap: balance;
   }
   .ui-doc-updated {
-    margin: 0.85rem 0 0;
     font-family: var(--doc-mono);
     font-size: 0.75rem;
     color: var(--doc-muted);
   }
   .ui-doc-intro {
-    margin-top: 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
     font-size: 1.05rem;
     line-height: 1.6;
     color: var(--doc-muted);
     text-wrap: pretty;
   }
-  .ui-doc-intro :global(p) {
-    margin: 0 0 0.75rem;
-  }
-  .ui-doc-intro :global(p:last-child) {
-    margin-bottom: 0;
-  }
   .ui-doc-intro :global(a) {
     color: var(--doc-accent);
   }
   .ui-doc-summary {
-    margin-top: 1.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
     padding: 1.1rem 1.25rem;
     border: 1px solid var(--doc-rule);
     border-radius: var(--doc-radius);
@@ -292,11 +309,17 @@
   }
 
   /* índice: fila de chips con scroll en móvil, columna fija en escritorio */
+  .ui-doc-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2.5rem;
+  }
   .ui-doc-toc {
-    margin-bottom: 2.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
   }
   .ui-doc-toc-label {
-    margin: 0 0 0.6rem;
     font-family: var(--doc-mono);
     font-size: 0.68rem;
     letter-spacing: 0.14em;
@@ -306,7 +329,6 @@
   .ui-doc-toc ol {
     display: flex;
     gap: 0.4rem;
-    margin: 0;
     padding: 0 0 0.25rem;
     list-style: none;
     overflow-x: auto;
@@ -342,7 +364,11 @@
     color: var(--doc-strong);
     border-color: var(--doc-accent);
   }
+  /* las secciones se apilan con su hueco; su filete lo pinta cada sección (DocSection) */
   .ui-doc-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--doc-section-gap);
     min-width: 0;
     max-width: var(--doc-prose);
     counter-reset: ui-doc-section;
@@ -361,7 +387,6 @@
     .ui-doc-toc {
       position: sticky;
       top: calc(1.5rem + var(--safe-top, env(safe-area-inset-top, 0px)));
-      margin: 0;
     }
     .ui-doc-toc ol {
       flex-direction: column;
@@ -400,20 +425,27 @@
 
   /* prosa del contenido: global porque las secciones las escribe la página (otro componente).
      especificidad de una clase (:where no suma) para que las clases scoped de la página ganen
-     y los estilos de elemento de la app no */
+     y los estilos de elemento de la app no. ningún bloque lleva margen: el hueco lo pone su
+     contenedor (la sección, una lista, o .ui-doc-flow para un bloque de prosa anidado) */
   :global {
+    .ui-doc :where(h1, h2, h3, h4, p, ul, ol, pre, blockquote, figure) {
+      margin: 0;
+    }
+    .ui-doc-flow {
+      display: flex;
+      flex-direction: column;
+      gap: var(--doc-flow);
+    }
     .ui-doc-main {
       font-size: 0.95rem;
       line-height: 1.7;
       text-wrap: pretty;
     }
-    .ui-doc-main :where(p, ul, ol, pre, blockquote) {
-      margin: 0 0 0.85rem;
-    }
-    .ui-doc-main :where(p, ul, ol, pre, blockquote):where(:last-child) {
-      margin-bottom: 0;
-    }
+    /* los li siguen siendo list-item dentro de la columna: conservan su marcador */
     .ui-doc-main :where(ul, ol) {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
       padding-left: 1.25rem;
     }
     .ui-doc-main :where(ul) {
@@ -422,14 +454,10 @@
     .ui-doc-main :where(ol) {
       list-style: decimal;
     }
-    .ui-doc-main :where(li) {
-      margin-bottom: 0.45rem;
-    }
     .ui-doc-main :where(li)::marker {
       color: var(--doc-muted);
     }
     .ui-doc-main :where(h3) {
-      margin: 1.75rem 0 0.5rem;
       font-size: 1rem;
       font-weight: 600;
       line-height: 1.35;

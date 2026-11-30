@@ -382,7 +382,10 @@ sveltekit (inyectado: con él, el enlace de la barra vuelve a la vista de la que
 `Support` ya montan el armazón; lo propio de la app va en `extra` (secciones con su entrada en
 el índice). el tema sale de los tokens `--ui-*` (además de los de siempre: `--ui-text-strong`,
 `--ui-font-mono`, `--ui-bg-sunken`), y la prosa del contenido tiene especificidad de una clase,
-así que las clases scoped de la página ganan.
+así que las clases scoped de la página ganan. ningún bloque lleva margen: cada `DocSection` es
+una columna con hueco (`.ui-doc-flow`) y las listas apilan sus `li` igual, así que un bloque de
+prosa anidado en un `div` de la página lleva `class="ui-doc-flow"` (o su propio flex con `gap`) y
+un `h3` va agrupado con lo suyo (su sección o `li`) en vez de esperar un margen encima.
 
 **drag & drop**: el drag HTML5 (`draggable`/`dataTransfer`) **no existe en iOS
 Safari/WKWebView**. si una vista lo usa, dale una alternativa táctil (menú/acciones);
