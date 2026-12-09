@@ -29,7 +29,6 @@ import {
   WELL_KNOWN_PATH,
 } from './constants.js';
 import { PendingConsents } from './consent.js';
-import { verifyPkceS256 } from './crypto.js';
 import { WindowLimiter } from './rate-limit.js';
 import { REDIRECT_POLICY, isAllowedRedirectUri, matchesRegisteredUri, oobRedirectUri, type RedirectPolicy } from './redirects.js';
 import { OAuthStore, fail, type Exchange, type Failure, type RegisteredClient, type TokenPair } from './store.js';
@@ -206,16 +205,9 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     if (!code || !redirectUri || !clientId || !PKCE_VERIFIER_RE.test(verifier)) {
       return fail(OAUTH_ERROR.invalidRequest, 'code, code_verifier, redirect_uri y client_id requeridos');
     }
-    const redeemed = store.redeemCode(code);
-    if (!redeemed.ok) return redeemed;
-    const granted = redeemed.code;
-    if (granted.clientId !== clientId) return fail(OAUTH_ERROR.invalidGrant, 'client_id no coincide con el code');
-    if (granted.redirectUri !== redirectUri) return fail(OAUTH_ERROR.invalidGrant, 'redirect_uri no coincide con el code');
-    if (!verifyPkceS256(verifier, granted.codeChallenge)) return fail(OAUTH_ERROR.invalidGrant, 'code_verifier no satisface el challenge');
-    if (resource && audienceOf(baseOf(c), resource, allAudiences) !== granted.audience) {
-      return fail(OAUTH_ERROR.invalidTarget, 'resource distinto del autorizado');
-    }
-    return { ok: true, pair: store.issuePair(granted) };
+    const audience = resource ? audienceOf(baseOf(c), resource, allAudiences) : undefined;
+    if (audience === null) return fail(OAUTH_ERROR.invalidTarget, 'resource no admitido en este servidor');
+    return store.redeemCode(code, { clientId, redirectUri, verifier, audience });
   }
 
   function exchangeRefresh(c: Context<E>, get: (key: string) => string): Exchange {

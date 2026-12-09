@@ -1,4 +1,5 @@
-// /token: el flujo del daemon sin scope, pkce, code de un solo uso (su replay revoca lo emitido), rotación
+// /token: el flujo del daemon sin scope, pkce, code de un solo uso (un canje fallido no lo gasta; su replay
+// solo revoca lo emitido si llega con el client_id y el verifier del titular), rotación
 // del refresh con revocación de la cadena de (cliente, usuario) en un replay, client_id ajeno sin rotar y
 // resource ligado a la audiencia del consent.
 import assert from 'node:assert/strict';
@@ -74,40 +75,53 @@ test('flujo out-of-band: el code aterriza en la página del propio origen y se c
   assertFullPair((await res.json()) as TokenBody);
 });
 
-test('pkce: un verifier ajeno da invalid_grant y quema el code', async () => {
+test('pkce: un verifier ajeno da invalid_grant sin gastar el code; el titular lo canjea después', async () => {
   const h = createHarness();
   const clientId = await registerClient(h);
   const { verifier, code } = await issueCode(h, clientId);
   const wrong = await exchange(h, clientId, code, pkce().verifier);
   assert.equal(wrong.status, 400);
   assert.equal(await errorOf(wrong), 'invalid_grant');
-  assert.equal(await errorOf(await exchange(h, clientId, code, verifier)), 'invalid_grant');
   assert.equal(await errorOf(await exchange(h, clientId, code, 'corto')), 'invalid_request', 'verifier mal formado');
+  const legit = await exchange(h, clientId, code, verifier);
+  assert.equal(legit.status, 200, 'quien interceptó el code sin el verifier no lo quema');
+  assertFullPair((await legit.json()) as TokenBody);
 });
 
-test('code de un solo uso: el segundo canje falla y revoca lo que emitió el primero', async () => {
+test('code de un solo uso: un replay sin client_id y verifier del titular no revoca; con ellos cae lo emitido', async () => {
   const h = createHarness();
   const clientId = await registerClient(h);
+  const other = await registerClient(h);
   const { verifier, code } = await issueCode(h, clientId);
   const first = (await (await exchange(h, clientId, code, verifier)).json()) as TokenBody;
   assert.ok(h.as.tokens.validate(first.access_token, 'runner'));
+  const refreshRow = () =>
+    h.db.select().from(tables.refreshTokens).where(eq(tables.refreshTokens.tokenHash, sha256hex(first.refresh_token))).get();
+
+  for (const [client, proof] of [[clientId, pkce().verifier], [other, verifier]]) {
+    assert.equal(await errorOf(await exchange(h, client, code, proof)), 'invalid_grant');
+  }
+  assert.ok(h.as.tokens.validate(first.access_token, 'runner'), 'un replay sin la prueba del titular no revoca');
+  assert.equal(refreshRow()?.revokedAt, null);
+
   const replay = await exchange(h, clientId, code, verifier);
   assert.equal(replay.status, 400);
   assert.equal(await errorOf(replay), 'invalid_grant');
   assert.equal(h.as.tokens.validate(first.access_token, 'runner'), null);
+  assert.notEqual(refreshRow()?.revokedAt, null);
   assert.equal(await errorOf(await refresh(h, first.refresh_token, clientId)), 'invalid_grant');
 });
 
-test('code: client_id, redirect_uri y resource deben ser los del authorize; caduca a los 60 s', async () => {
+test('code: client_id, redirect_uri y resource deben ser los del authorize, sin gastarlo al fallar; caduca a los 60 s', async () => {
   const h = createHarness();
   const clientId = await registerClient(h);
   const other = await registerClient(h);
   const a = await issueCode(h, clientId);
   assert.equal(await errorOf(await exchange(h, other, a.code, a.verifier)), 'invalid_grant');
-  const b = await issueCode(h, clientId);
-  assert.equal(await errorOf(await exchange(h, clientId, b.code, b.verifier, { redirect_uri: OOB })), 'invalid_grant');
-  const c = await issueCode(h, clientId);
-  assert.equal(await errorOf(await exchange(h, clientId, c.code, c.verifier, { resource: MCP_RESOURCE })), 'invalid_target');
+  assert.equal(await errorOf(await exchange(h, clientId, a.code, a.verifier, { redirect_uri: OOB })), 'invalid_grant');
+  assert.equal(await errorOf(await exchange(h, clientId, a.code, a.verifier, { resource: MCP_RESOURCE })), 'invalid_target');
+  assert.equal(await errorOf(await exchange(h, clientId, a.code, a.verifier, { resource: 'https://otro.test/x' })), 'invalid_target');
+  assert.equal((await exchange(h, clientId, a.code, a.verifier, { resource: RUNNER_RESOURCE })).status, 200, 'ningún fallo lo gastó');
   assert.equal(await errorOf(await token(h, { grant_type: 'password' })), 'unsupported_grant_type');
 
   const d = await issueCode(h, clientId);

@@ -8,7 +8,7 @@
 import { and, eq, isNull, lt, gt, notInArray } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { OAUTH_ERROR, OAUTH_TTL_MS, TOKEN_PREFIX } from './constants.js';
-import { randomSecret, sha256hex } from './crypto.js';
+import { randomSecret, sha256hex, verifyPkceS256 } from './crypto.js';
 import type { OAuthTables } from './tables.js';
 import type { IssuedToken, RunTokenOptions, TokenIssuer, TokenSubject, ValidatedToken } from './types.js';
 
@@ -41,13 +41,21 @@ export interface TokenPair {
   scope: string;
 }
 
+/** lo que presenta el /token para canjear un code; audience es la del resource pedido, si vino. */
+export interface CodeProof {
+  clientId: string;
+  redirectUri: string;
+  verifier: string;
+  audience?: string;
+}
+
 export type Failure = { ok: false; error: string; description: string };
-export type Redemption<G> = { ok: true; code: CodeGrant<G> } | Failure;
 export type Exchange = { ok: true; pair: TokenPair } | Failure;
 
 const MS_PER_S = 1000;
 const toMs = (v: Date | number): number => (v instanceof Date ? v.getTime() : Number(v));
 export const fail = (error: string, description: string): Failure => ({ ok: false, error, description });
+const CODE_INVALID = 'code inválido o caducado';
 
 interface GrantRow {
   userId: number;
@@ -129,31 +137,41 @@ export class OAuthStore<G, S extends Record<string, unknown>> implements TokenIs
     return code;
   }
 
-  redeemCode(raw: string): Redemption<G> {
+  /** todo se comprueba contra la fila antes de gastarla: un code interceptado sin su verifier no se quema. */
+  redeemCode(raw: string, proof: CodeProof): Exchange {
     const { codes } = this.t;
     const db = this.getDb();
     const hash = sha256hex(raw);
-    const now = new Date();
-    const row = db
-      .update(codes)
-      .set({ consumedAt: now })
-      .where(and(eq(codes.codeHash, hash), isNull(codes.consumedAt), gt(codes.expiresAt, now)))
-      .returning()
-      .get();
-    if (row) return { ok: true, code: { ...contextOf<G>(row), redirectUri: row.redirectUri, codeChallenge: row.codeChallenge } };
-    const seen = db.select().from(codes).where(eq(codes.codeHash, hash)).get();
-    if (!seen?.consumedAt) return fail(OAUTH_ERROR.invalidGrant, 'code inválido o caducado');
-    this.revokeChain(seen.clientId, seen.userId);
-    console.warn(`[oauth-as] replay de code: cadena revocada user=${seen.userId} client=${seen.clientId}`);
-    return fail(OAUTH_ERROR.invalidGrant, 'code ya canjeado; se revoca lo emitido');
+    const row = db.select().from(codes).where(eq(codes.codeHash, hash)).get();
+    if (!row) return fail(OAUTH_ERROR.invalidGrant, CODE_INVALID);
+    const holder = row.clientId === proof.clientId && verifyPkceS256(proof.verifier, row.codeChallenge);
+    if (row.consumedAt) {
+      // replay: solo revoca quien prueba ser el titular (client + verifier); así nadie tumba una cadena ajena.
+      if (!holder) return fail(OAUTH_ERROR.invalidGrant, CODE_INVALID);
+      this.revokeChain(row.clientId, row.userId);
+      console.warn(`[oauth-as] replay de code: cadena revocada user=${row.userId} client=${row.clientId}`);
+      return fail(OAUTH_ERROR.invalidGrant, 'code ya canjeado; se revoca lo emitido');
+    }
+    if (toMs(row.expiresAt) <= Date.now()) return fail(OAUTH_ERROR.invalidGrant, CODE_INVALID);
+    if (row.clientId !== proof.clientId) return fail(OAUTH_ERROR.invalidGrant, 'client_id no coincide con el code');
+    if (row.redirectUri !== proof.redirectUri) return fail(OAUTH_ERROR.invalidGrant, 'redirect_uri no coincide con el code');
+    if (!holder) return fail(OAUTH_ERROR.invalidGrant, 'code_verifier no satisface el challenge');
+    if (proof.audience !== undefined && proof.audience !== row.audience) return fail(OAUTH_ERROR.invalidTarget, 'resource distinto del autorizado');
+    const refreshToken = randomSecret(TOKEN_PREFIX.refresh);
+    return db.transaction((): Exchange => {
+      const now = new Date();
+      const claimed = db
+        .update(codes)
+        .set({ consumedAt: now })
+        .where(and(eq(codes.codeHash, hash), isNull(codes.consumedAt), gt(codes.expiresAt, now)))
+        .run().changes;
+      // otro canje lo ganó entre la lectura y el claim: como en refresh, no se revoca nada.
+      if (claimed !== 1) return fail(OAUTH_ERROR.invalidGrant, CODE_INVALID);
+      return { ok: true, pair: this.mint(contextOf<G>(row), refreshToken) };
+    });
   }
 
   // --- tokens de cadena ---
-
-  issuePair(ctx: GrantContext<G>): TokenPair {
-    const refreshToken = randomSecret(TOKEN_PREFIX.refresh);
-    return this.getDb().transaction(() => this.mint(ctx, refreshToken));
-  }
 
   refresh(raw: string, clientId: string, audience?: string): Exchange {
     const { refreshTokens: rt } = this.t;
