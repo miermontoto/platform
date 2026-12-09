@@ -11,12 +11,12 @@
     "test": "node --experimental-strip-types --test test/*.test.ts"
   },
   "peerDependencies": {
-    "drizzle-orm": "^0.38.0"
+    "drizzle-orm": "^0.45.2"
   },
   "devDependencies": {
     "@platform/config": "workspace:*",
     "@types/node": "^22.0.0",
-    "drizzle-orm": "^0.38.0",
+    "drizzle-orm": "^0.45.2",
     "typescript": "^5.7.0"
   }
 }
