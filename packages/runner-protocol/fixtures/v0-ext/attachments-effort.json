@@ -1,0 +1,73 @@
+{
+  "run": {
+    "id": "r_fixture",
+    "segment": 2,
+    "prompt": "The nutrition label is in <<agent-runner:attachments-dir>>/2-label.png: correct the estimate.",
+    "fallbackPrompt": "[earlier in this conversation]\n<<agent-runner:attachments-dir>>/1-meal.jpg was estimated at 640 kcal.\n\nThe nutrition label is in <<agent-runner:attachments-dir>>/2-label.png: correct the estimate.",
+    "profile": "read",
+    "isolation": "worktree",
+    "model": "sonnet",
+    "effort": "low",
+    "session": {
+      "backend": "claude_code",
+      "handle": "00000000-0000-4000-8000-000000000001"
+    },
+    "resources": [],
+    "policy": {
+      "toolset": {
+        "v": 1,
+        "shell": "none",
+        "fsWrite": false,
+        "memory": false,
+        "web": false,
+        "vcsPush": false,
+        "grants": [],
+        "platformTools": [
+          "reply",
+          "ask_user"
+        ]
+      },
+      "limits": {
+        "timeoutMs": 900000
+      }
+    },
+    "mcpServers": [
+      {
+        "name": "host",
+        "url": "https://host.test/mcp",
+        "token": "tok_fixture",
+        "expiresAt": 0
+      }
+    ],
+    "lease": {
+      "heartbeatMs": 20000
+    },
+    "events": {
+      "enabled": true,
+      "nextSeq": 41,
+      "flushMs": 1000,
+      "flushCount": 20,
+      "batchMax": 50,
+      "bodyMaxChars": 4000,
+      "toolArgMaxChars": 200
+    },
+    "attachments": {
+      "files": [
+        {
+          "n": 1,
+          "name": "meal.jpg",
+          "size": 183204,
+          "sha256": "d42c177a08f2d31c0ae0f81dc15c01020a5b0bd012bc924f628ee0a9d1205308",
+          "mimeType": "image/jpeg"
+        },
+        {
+          "n": 2,
+          "name": "label.png",
+          "size": 51877,
+          "sha256": "6637dd2ed8a5bda699b3f4383a1d21c285a874f48b1b79c14a73b60632b39182",
+          "mimeType": "image/png"
+        }
+      ]
+    }
+  }
+}

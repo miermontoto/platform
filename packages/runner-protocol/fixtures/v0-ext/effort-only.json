@@ -1,0 +1,50 @@
+{
+  "run": {
+    "id": "r_fixture",
+    "segment": 1,
+    "prompt": "Summarise this week of training and answer with reply.",
+    "profile": "read",
+    "isolation": "worktree",
+    "model": "sonnet",
+    "effort": "high",
+    "resources": [],
+    "policy": {
+      "toolset": {
+        "v": 1,
+        "shell": "none",
+        "fsWrite": false,
+        "memory": false,
+        "web": false,
+        "vcsPush": false,
+        "grants": [],
+        "platformTools": [
+          "reply",
+          "ask_user"
+        ]
+      },
+      "limits": {
+        "timeoutMs": 900000
+      }
+    },
+    "mcpServers": [
+      {
+        "name": "host",
+        "url": "https://host.test/mcp",
+        "token": "tok_fixture",
+        "expiresAt": 0
+      }
+    ],
+    "lease": {
+      "heartbeatMs": 20000
+    },
+    "events": {
+      "enabled": true,
+      "nextSeq": 1,
+      "flushMs": 1000,
+      "flushCount": 20,
+      "batchMax": 50,
+      "bodyMaxChars": 4000,
+      "toolArgMaxChars": 200
+    }
+  }
+}

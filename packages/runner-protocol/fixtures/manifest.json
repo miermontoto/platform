@@ -1,4 +1,9 @@
 {
-  "version": "0.38.4",
-  "files": {}
+  "version": "0.39.0",
+  "files": {
+    "v0-ext/attachments-effort.json": "dd94cec8f5df44551454d208dbca7f2e7eb6a488f1eaba83c03d414006bdcd4e",
+    "v0-ext/attachments-photo.json": "7d32f680f4dfe8632f29178252c7bd195122cccf62c53bc01252ba1e75e6fcad",
+    "v0-ext/effort-only.json": "8456f7a4b8dfbc12ac215a52f50de6284746091802f562b9dd2f36c3e77c6c68",
+    "v0-ext/fsread-false-attachments.json": "44d22596768a7fad12570ecbab12eed49357a61363a394626fd57944c5bea393"
+  }
 }

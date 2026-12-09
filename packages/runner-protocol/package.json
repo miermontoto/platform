@@ -1,6 +1,6 @@
 {
   "name": "@platform/runner-protocol",
-  "version": "0.38.4",
+  "version": "0.39.0",
   "private": true,
   "description": "cable del runner que comparten las plataformas y duckhunt-runner: spec v0 (agent-runner/0), capabilities, topes, forma del claim y el candado de los fixtures propios de platform",
   "license": "PolyForm-Noncommercial-1.0.0",
