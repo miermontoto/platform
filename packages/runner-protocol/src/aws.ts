@@ -49,6 +49,11 @@ export const AGENT_AWS_READ_COMMANDS = [
 // --cli-input-json. secret stores y credenciales (entregan secretos, no estado) + escritores de
 // fichero local (payload blob → la cli exige un outfile). ssm get-parameter cubre get-parameters,
 // -by-path e -history; s3api get-object cubre get-object-torrent (y de paso sus subrecursos).
+// el prefijo es el del patrón `Bash(aws <servicio> <operación>*)` que montan el server y el daemon (el `*` pegado
+// alarga la operación), y el daemon vendoriza esta lista: ampliarla le llega al re-vendorizar.
+// P2 (revisión de seguridad): las lecturas con forma de estado que devuelven la config con sus secretos (variables de
+// entorno en claro, plantillas con parámetros): lambda get-function cubre también get-function-configuration (sus
+// variables de entorno) y el resto de get-function-*; cloudformation get-template cubre get-template-summary.
 export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'secretsmanager get-secret-value',
   'secretsmanager batch-get-secret-value',
@@ -67,4 +72,10 @@ export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'apigateway get-sdk',
   'appsync get-introspection-schema',
   'cloudfront get-function',
+  'lambda get-function',
+  'ecs describe-task-definition',
+  'batch describe-job-definitions',
+  'codebuild batch-get-projects',
+  'elasticbeanstalk describe-configuration-settings',
+  'cloudformation get-template',
 ] as const;
