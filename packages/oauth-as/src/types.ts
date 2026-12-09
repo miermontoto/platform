@@ -90,13 +90,9 @@ export interface ConsentOptions<G, E extends Env> {
   grant(c: Context<E>, request: GrantRequest): MaybePromise<GrantDecision<G>>;
 }
 
-export interface RegistrationOptions<E extends Env> {
+export interface RegistrationOptions {
   perIpPerHour: number;
   redirects: RedirectPolicy;
-  // ip del cliente para los topes (dcr y authorize); por defecto x-real-ip, que nginx-proxy sobrescribe
-  // con $remote_addr. un host sin un proxy delante que la sobrescriba DEBE pasarla (si no, el cliente
-  // elige su propio tope).
-  clientIp?(c: Context<E>): string;
 }
 
 export interface ScopeOptions {
@@ -115,7 +111,11 @@ export interface OAuthAsOptions<G, E extends Env, S extends Record<string, unkno
   // las que se pueden pedir en /authorize; la primera es la de por defecto sin `resource`. el resto solo
   // se acuñan con issueRunToken.
   authorizeAudiences: readonly string[];
-  registration: RegistrationOptions<E>;
+  registration: RegistrationOptions;
+  // ip del cliente para los topes (dcr y authorize); por defecto x-real-ip, que nginx-proxy sobrescribe
+  // con $remote_addr. un host sin un proxy delante que la sobrescriba DEBE pasarla (si no, el cliente
+  // elige su propio tope).
+  clientIp?(c: Context<E>): string;
   consent: ConsentOptions<G, E>;
   scopes?: ScopeOptions;
 }

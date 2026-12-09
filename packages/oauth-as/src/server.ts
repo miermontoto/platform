@@ -160,7 +160,7 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
   const registerLimiter = new WindowLimiter(opts.registration.perIpPerHour);
   // el authorize crea consents sin sesión: su propio tope por ip, aparte del de dcr.
   const authorizeLimiter = new WindowLimiter(AUTHORIZE_PER_IP_PER_HOUR);
-  const clientIp = opts.registration.clientIp ?? proxiedIp;
+  const clientIp = opts.clientIp ?? proxiedIp;
   const baseOf = (c: Context<E>): string => opts.baseUrl(c).replace(TRAILING_SLASHES, '');
   // gasta un intento del tope de la ip; agotado, el 429 con retry-after.
   const throttled = (c: Context<E>, limiter: WindowLimiter, what: string): Response | null => {
