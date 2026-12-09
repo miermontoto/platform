@@ -14,40 +14,68 @@ const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ruleRe = (rule: string): RegExp => new RegExp(`^${BASH_RULE_RE.exec(rule)![1]!.split(GLOB).map(escape).join('.*')}$`);
 const covered = (rules: readonly string[], command: string): boolean => rules.some((rule) => ruleRe(rule).test(command));
 
+const LIST: readonly string[] = AGENT_AWS_READ_DENIED_COMMANDS;
+const SERVICES: readonly string[] = AGENT_AWS_READ_SERVICES;
 const ALLOWED = [...AGENT_AWS_READ_SERVICES.flatMap((s) => AGENT_AWS_READ_VERBS.map((v) => `${s} ${v}`)), ...AGENT_AWS_READ_COMMANDS].map(awsBash);
 const DENIED = AGENT_AWS_READ_DENIED_COMMANDS.map(awsBash);
 const readable = (command: string): boolean => covered(ALLOWED, command) && !covered(DENIED, command);
 
-// P2: lecturas con forma de estado que devuelven secretos de su config.
-const P2_DENIED = [
-  'lambda get-function',
-  'ecs describe-task-definition',
-  'batch describe-job-definitions',
-  'codebuild batch-get-projects',
-  'elasticbeanstalk describe-configuration-settings',
-  'cloudformation get-template',
+// cada entrada de P2 con una llamada que tiene que negar (también lo que arrastra su prefijo).
+const P2_LEAKS: readonly (readonly [entry: string, command: string])[] = [
+  ['lambda get-function', 'aws lambda get-function --function-name f'],
+  ['lambda get-function', 'aws lambda get-function-configuration --function-name f --qualifier 3'],
+  ['ecs describe-task-definition', 'aws ecs describe-task-definition --task-definition app:3'],
+  ['batch describe-job-definitions', 'aws batch describe-job-definitions --status ACTIVE'],
+  ['codebuild batch-get-projects', 'aws codebuild batch-get-projects --names p'],
+  ['elasticbeanstalk describe-configuration-settings', 'aws elasticbeanstalk describe-configuration-settings --application-name a --environment-name e'],
+  ['cloudformation get-template', 'aws cloudformation get-template --stack-name s --template-stage Processed'],
+  ['cloudformation get-template', 'aws cloudformation get-template-summary --stack-name s'],
+  ['lambda list-functions', 'aws lambda list-functions --function-version ALL'],
+  ['lambda list-versions-by-function', 'aws lambda list-versions-by-function --function-name f'],
+  ['ecs describe-tasks', 'aws ecs describe-tasks --cluster c --tasks t'],
+  ['batch describe-jobs', 'aws batch describe-jobs --jobs j'],
+  ['codebuild batch-get-builds', 'aws codebuild batch-get-builds --ids p:1'],
+  ['apprunner describe-service', 'aws apprunner describe-service --service-arn arn'],
+  ['amplify get-branch', 'aws amplify get-branch --app-id a --branch-name main'],
+  ['amplify list-branches', 'aws amplify list-branches --app-id a'],
+  ['amplify get-app', 'aws amplify get-app --app-id a'],
+  ['amplify list-apps', 'aws amplify list-apps'],
+  ['sagemaker describe-training-job', 'aws sagemaker describe-training-job --training-job-name t'],
+  ['ec2 describe-instance-attribute', 'aws ec2 describe-instance-attribute --instance-id i-1 --attribute userData'],
+  ['ec2 describe-launch-template-versions', 'aws ec2 describe-launch-template-versions --launch-template-id lt-1'],
+  ['autoscaling describe-launch-configurations', 'aws autoscaling describe-launch-configurations'],
+  ['sts get-session-token', 'aws sts get-session-token --duration-seconds 900'],
+  ['sts get-federation-token', 'aws sts get-federation-token --name x'],
+  ['codeartifact get-authorization-token', 'aws codeartifact get-authorization-token --domain d'],
 ];
 
-test('las de P2 están en la lista, y toda entrada niega algo que el allow dejaría leer', () => {
-  P2_DENIED.forEach((entry) => assert.ok((AGENT_AWS_READ_DENIED_COMMANDS as readonly string[]).includes(entry), entry));
-  AGENT_AWS_READ_DENIED_COMMANDS.forEach((entry) => assert.ok(covered(ALLOWED, `aws ${entry}`), `${entry}: sin allow que la cubra, el deny no hace nada`));
+test('cada entrada de P2 está en la lista y su patrón niega su llamada', () => {
+  P2_LEAKS.forEach(([entry, command]) => {
+    assert.ok(LIST.includes(entry), entry);
+    assert.ok(ruleRe(awsBash(entry)).test(command), `${entry} → ${command}`);
+    assert.equal(readable(command), false, command);
+  });
 });
 
-test('niega cada fuga con sus argumentos y lo que arrastra su prefijo', () => {
+test('toda entrada lleva un verbo de lectura, y si su servicio está enumerado el deny le gana al allow', () => {
+  LIST.forEach((entry) => {
+    const [service, operation] = entry.split(' ');
+    assert.ok(AGENT_AWS_READ_VERBS.some((verb) => operation!.startsWith(verb)), `${entry}: un allow por verbo la dejaría pasar`);
+    if (SERVICES.includes(service!)) assert.ok(covered(ALLOWED, `aws ${entry}`), `${entry}: la cubre el allow`);
+  });
+});
+
+test('se casa por prefijo de la operación: ssm get-parameter cubre get-parameters, -by-path e -history', () => {
   [
-    'aws lambda get-function --function-name f',
-    'aws lambda get-function-configuration --function-name f --qualifier 3',
-    'aws lambda get-function-url-config --function-name f',
-    'aws ecs describe-task-definition --task-definition app:3',
-    'aws batch describe-job-definitions --status ACTIVE',
-    'aws codebuild batch-get-projects --names p',
-    'aws elasticbeanstalk describe-configuration-settings --application-name a --environment-name e',
-    'aws cloudformation get-template --stack-name s --template-stage Processed',
-    'aws cloudformation get-template-summary --stack-name s',
+    'aws ssm get-parameter --name x --with-decryption',
+    'aws ssm get-parameters --names a b',
+    'aws ssm get-parameters-by-path --path /app --recursive',
+    'aws ssm get-parameter-history --name x',
   ].forEach((command) => {
     assert.ok(covered(ALLOWED, command), `${command}: lo dejaría el allow`);
     assert.equal(readable(command), false, command);
   });
+  assert.ok(readable('aws ssm describe-parameters'), 'sin valores: se lee');
 });
 
 test('los vecinos sin secretos se siguen leyendo', () => {
@@ -55,12 +83,18 @@ test('los vecinos sin secretos se siguen leyendo', () => {
     'aws lambda list-aliases --function-name f',
     'aws lambda get-policy --function-name f',
     'aws ecs list-task-definitions',
+    'aws ecs describe-task-sets --cluster c --service s',
     'aws ecs describe-clusters --clusters c',
     'aws batch describe-job-queues',
-    'aws codebuild list-projects',
+    'aws codebuild list-builds',
+    'aws apprunner list-services',
+    'aws ec2 describe-instances',
+    'aws ec2 describe-launch-templates',
+    'aws autoscaling describe-auto-scaling-groups',
     'aws elasticbeanstalk describe-environments',
     'aws elasticbeanstalk describe-configuration-options --application-name a',
     'aws cloudformation describe-stack-resources --stack-name s',
     'aws cloudformation list-stacks',
+    'aws sts get-caller-identity',
   ].forEach((command) => assert.ok(readable(command), command));
 });

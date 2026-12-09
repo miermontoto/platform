@@ -53,7 +53,11 @@ export const AGENT_AWS_READ_COMMANDS = [
 // alarga la operación), y el daemon vendoriza esta lista: ampliarla le llega al re-vendorizar.
 // P2 (revisión de seguridad): las lecturas con forma de estado que devuelven la config con sus secretos (variables de
 // entorno en claro, plantillas con parámetros): lambda get-function cubre también get-function-configuration (sus
-// variables de entorno) y el resto de get-function-*; cloudformation get-template cubre get-template-summary.
+// variables de entorno) y el resto de get-function-*; cloudformation get-template cubre get-template-summary. luego,
+// las mismas variables por otras lecturas (listados, tareas, jobs, builds), el user data de arranque y lo que acuña
+// credenciales con un verbo de lectura. algunos servicios no están en AGENT_AWS_READ_SERVICES: el deny es la red por
+// si el allow los suma (o lo acota solo el verbo, como el parse del claim legacy del daemon). lo que quede lo cierra
+// una allowlist de operaciones por servicio, no más prefijos.
 export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'secretsmanager get-secret-value',
   'secretsmanager batch-get-secret-value',
@@ -78,4 +82,24 @@ export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'codebuild batch-get-projects',
   'elasticbeanstalk describe-configuration-settings',
   'cloudformation get-template',
+  // variables de entorno en la config.
+  'lambda list-functions',
+  'lambda list-versions-by-function',
+  'ecs describe-tasks',
+  'batch describe-jobs',
+  'codebuild batch-get-builds',
+  'apprunner describe-service',
+  'amplify get-branch',
+  'amplify list-branches',
+  'amplify get-app',
+  'amplify list-apps',
+  'sagemaker describe-training-job',
+  // user data de arranque.
+  'ec2 describe-instance-attribute',
+  'ec2 describe-launch-template-versions',
+  'autoscaling describe-launch-configurations',
+  // acuñan credenciales con un verbo de lectura.
+  'sts get-session-token',
+  'sts get-federation-token',
+  'codeartifact get-authorization-token',
 ] as const;
