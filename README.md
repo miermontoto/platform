@@ -45,6 +45,7 @@ tooling/
 .github/workflows/
               android-release.yml · ios-release.yml — releases móviles reutilizables
               (workflow_call) que invocan las apps desde un caller fino
+              tests.yml — typecheck y tests de los paquetes que los tienen
 .github/actions/
               xcode — elige el Xcode del job (DEVELOPER_DIR) para los workflows ios
 ```

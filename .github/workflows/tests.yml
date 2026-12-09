@@ -1,0 +1,49 @@
+# tests y typecheck de los paquetes que los tienen (t#495, P1). platform no tiene lockfile propio (cada app instala
+# platform/packages/* con el suyo): se instalan solo los paquetes de PACKAGES, sin lockfile. al darle tests a otro
+# paquete, añade su --filter.
+
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PACKAGES: --filter @platform/runner-protocol
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        # sin `version:`: la lee de `packageManager` en package.json.
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install deps
+        run: pnpm install $PACKAGES --no-lockfile
+
+      - name: Typecheck
+        run: pnpm $PACKAGES run --if-present typecheck
+
+      - name: Tests
+        run: pnpm $PACKAGES run --if-present test
