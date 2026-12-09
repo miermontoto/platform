@@ -54,8 +54,8 @@ export const AGENT_AWS_READ_COMMANDS = [
 // P2 (revisión de seguridad): las lecturas con forma de estado que devuelven la config con sus secretos (variables de
 // entorno en claro, plantillas con parámetros): lambda get-function cubre también get-function-configuration (sus
 // variables de entorno) y el resto de get-function-*; cloudformation get-template cubre get-template-summary. luego,
-// las mismas variables por otras lecturas (listados, tareas, jobs, builds), el user data de arranque y lo que acuña
-// credenciales con un verbo de lectura. algunos servicios no están en AGENT_AWS_READ_SERVICES: el deny es la red por
+// las mismas variables por otras lecturas (listados, tareas, jobs, builds), el user data y la consola de arranque, las
+// entradas y salidas de ejecuciones y lo que acuña credenciales con un verbo de lectura. algunos servicios no están en AGENT_AWS_READ_SERVICES: el deny es la red por
 // si el allow los suma (o lo acota solo el verbo, como el parse del claim legacy del daemon). lo que quede lo cierra
 // una allowlist de operaciones por servicio, no más prefijos.
 export const AGENT_AWS_READ_DENIED_COMMANDS = [
@@ -87,7 +87,8 @@ export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'lambda list-versions-by-function',
   'ecs describe-tasks',
   'batch describe-jobs',
-  'codebuild batch-get-builds',
+  // cubre batch-get-builds y batch-get-build-batches.
+  'codebuild batch-get-build',
   'apprunner describe-service',
   'amplify get-branch',
   'amplify list-branches',
@@ -98,6 +99,17 @@ export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'ec2 describe-instance-attribute',
   'ec2 describe-launch-template-versions',
   'autoscaling describe-launch-configurations',
+  'ec2 get-launch-template-data',
+  // la salida de consola de la instancia (el arranque suele volcar secretos).
+  'ec2 get-console-output',
+  'ec2 get-console-screenshot',
+  // argumentos, entradas y salidas de ejecuciones: glue get-job cubre get-jobs y get-job-run(s).
+  'glue get-job',
+  'ssm get-command-invocation',
+  'ssm list-command-invocations',
+  'stepfunctions describe-execution',
+  'stepfunctions get-execution-history',
+  'scheduler get-schedule',
   // acuñan credenciales con un verbo de lectura.
   'sts get-session-token',
   'sts get-federation-token',
