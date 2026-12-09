@@ -1,0 +1,31 @@
+{
+  "name": "@platform/oauth-as",
+  "version": "0.1.0",
+  "private": true,
+  "description": "servidor de autorización oauth 2.1 de una app para sus clientes públicos (el daemon del runner, clientes mcp): dcr, pkce s256, resource por audiencia, consent del host, refresh con rotación y tokens per-run revocables",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "Juan Mier",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./redirects": "./src/redirects.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "^0.38.0",
+    "hono": "^4.12.0"
+  },
+  "devDependencies": {
+    "@platform/config": "workspace:*",
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/node": "^22.0.0",
+    "better-sqlite3": "^11.8.0",
+    "drizzle-orm": "^0.38.0",
+    "hono": "^4.12.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

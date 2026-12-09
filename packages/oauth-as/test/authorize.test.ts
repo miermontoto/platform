@@ -1,0 +1,148 @@
+// authorize y consent: validación sin redirigir nunca a un destino sin verificar, la vista para la pantalla
+// del host y una decisión ligada a la sesión (csrf, sec-fetch-site, json o form) de un solo uso.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  LOOPBACK,
+  MCP_RESOURCE,
+  OOB,
+  authorizePath,
+  approve,
+  createHarness,
+  decide,
+  errorOf,
+  pkce,
+  postForm,
+  postJson,
+  registerClient,
+  session,
+  startConsent,
+  tables,
+} from './helpers.js';
+
+test('authorize: params inválidos dan error json, nunca redirect', async () => {
+  const h = createHarness();
+  const clientId = await registerClient(h);
+  const { challenge } = pkce();
+  const cases: [Parameters<typeof authorizePath>[0], string][] = [
+    [{ clientId: 'ocl_nope', challenge }, 'invalid_client'],
+    [{ clientId, challenge, redirectUri: 'http://127.0.0.1:1/otra' }, 'invalid_request'],
+    [{ clientId, challenge, redirectUri: 'https://evil.example/callback' }, 'invalid_request'],
+    [{ clientId, challenge, method: 'plain' }, 'invalid_request'],
+    [{ clientId, challenge: 'corto' }, 'invalid_request'],
+    [{ clientId, challenge, resource: MCP_RESOURCE }, 'invalid_target'],
+    [{ clientId, challenge, resource: 'https://otro.test/api/runner' }, 'invalid_target'],
+    [{ clientId, challenge, scope: 'mcp:write' }, 'invalid_scope'],
+  ];
+  for (const [params, error] of cases) {
+    const res = await h.app.request(authorizePath(params), { headers: session(h.userA) });
+    assert.equal(res.status, 400, JSON.stringify(params));
+    assert.equal(res.headers.get('location'), null);
+    assert.equal(await errorOf(res), error, JSON.stringify(params));
+  }
+  const token = await h.app.request(authorizePath({ clientId, challenge }).replace('response_type=code', 'response_type=token'));
+  assert.equal(await errorOf(token), 'unsupported_response_type');
+});
+
+test('authorize: un redirect guardado fuera de la política (cliente anterior a la regla) da 400', async () => {
+  const h = createHarness();
+  const { challenge } = pkce();
+  for (const uri of ['javascript:alert(1)//', 'data:text/html,x', 'http://evil.example/callback']) {
+    const clientId = `ocl_legacy_${uri.length}`;
+    h.db.insert(tables.clients).values({ clientId, name: 'legacy', redirectUrisJson: JSON.stringify([uri]), grantTypesJson: '[]', createdAt: new Date() }).run();
+    const res = await h.app.request(authorizePath({ clientId, challenge, redirectUri: uri }), { headers: session(h.userA) });
+    assert.equal(res.status, 400, uri);
+    assert.equal(res.headers.get('location'), null);
+  }
+});
+
+test('la vista del consent: cliente, antigüedad del dcr, destino, audiencia y csrf solo con sesión', async () => {
+  const h = createHarness();
+  const clientId = await registerClient(h);
+  const { challenge } = pkce();
+  const detail = await startConsent(h, { clientId, challenge, resource: null }, h.userA);
+  assert.equal(detail.client.id, clientId);
+  assert.equal(detail.client.name, 'duckhunt-runner (test)');
+  assert.ok(Date.now() - detail.client.registeredAt < 60_000);
+  assert.deepEqual(detail.redirect, { origin: 'http://127.0.0.1:43123', oob: false });
+  assert.equal(detail.audience, 'runner', 'sin resource, la primera audiencia pedible');
+  assert.deepEqual(detail.scopes, []);
+  assert.deepEqual(detail.user, { id: h.userA, label: `user ${h.userA}` });
+  assert.ok(detail.csrf);
+
+  const anon = (await (await h.app.request(`/oauth/authorize/requests/${detail.request}`)).json()) as typeof detail;
+  assert.equal(anon.user, null);
+  assert.equal(anon.csrf, null);
+  const signed = (await (await h.app.request(`/oauth/authorize/requests/${detail.request}`, { headers: session(h.userA) })).json()) as typeof detail;
+  assert.equal(signed.csrf, detail.csrf, 'el detalle no consume ni cambia el csrf');
+  assert.equal((await h.app.request('/oauth/authorize/requests/nope')).status, 404);
+
+  const oob = await startConsent(h, { clientId, challenge, redirectUri: OOB }, h.userA);
+  assert.equal(oob.redirect.oob, true);
+});
+
+test('decisión: json o form, sesión, csrf de esa sesión y mismo origen; de un solo uso', async () => {
+  const h = createHarness();
+  const clientId = await registerClient(h);
+  const { challenge } = pkce();
+  const detail = await startConsent(h, { clientId, challenge }, h.userA);
+  const url = '/oauth/authorize/decision';
+  const body = { request: detail.request, action: 'approve', csrf: detail.csrf };
+
+  const text = await h.app.request(url, { method: 'POST', headers: { ...session(h.userA), 'content-type': 'text/plain' }, body: JSON.stringify(body) });
+  assert.equal(text.status, 415);
+  assert.equal((await h.app.request(url, postJson(body))).status, 401, 'sin sesión');
+  assert.equal((await h.app.request(url, postJson({ ...body, csrf: 'x' }, session(h.userA)))).status, 403, 'csrf ajeno');
+  assert.equal((await h.app.request(url, postJson(body, session(h.userB)))).status, 403, 'el csrf es de la sesión que leyó el detalle');
+  assert.equal((await h.app.request(url, postJson(body, { ...session(h.userA), 'sec-fetch-site': 'cross-site' }))).status, 403);
+  assert.equal((await h.app.request(url, postJson({ ...body, action: 'maybe' }, session(h.userA)))).status, 400);
+
+  const back = await approve(h, detail, h.userA);
+  assert.equal(`${back.origin}${back.pathname}`, LOOPBACK);
+  assert.match(back.searchParams.get('code') ?? '', /^oac_/);
+  assert.equal(back.searchParams.get('state'), 'st-1');
+  assert.equal((await decide(h, detail, h.userA)).status, 404, 'single-use');
+
+  const denied = await startConsent(h, { clientId, challenge, state: 'st-2' }, h.userA);
+  const deny = await decide(h, denied, h.userA, { action: 'deny' });
+  const to = new URL(((await deny.json()) as { redirectTo: string }).redirectTo);
+  assert.equal(to.searchParams.get('error'), 'access_denied');
+  assert.equal(to.searchParams.get('state'), 'st-2');
+  assert.equal(to.searchParams.get('code'), null);
+
+  const viaForm = await startConsent(h, { clientId, challenge, redirectUri: OOB }, h.userA);
+  const form = await h.app.request(url, postForm({ request: viaForm.request, action: 'approve', csrf: viaForm.csrf ?? '' }, session(h.userA)));
+  assert.equal(form.status, 303, 'una pantalla sin js decide con un form');
+  assert.ok(form.headers.get('location')?.startsWith(`${OOB}?code=oac_`));
+});
+
+test('decisión: re-valida la política (el origen cambió desde el consent) y el grant del host puede rechazar sin consumir', async () => {
+  let refuse = true;
+  const h = createHarness({ grant: (_c, req) => (refuse ? { error: 'step_up_required' } : { grant: { approvedBy: req.user.id }, scope: '' }) });
+  const clientId = await registerClient(h);
+  const { challenge } = pkce();
+
+  // sin resource: lo único que depende del origen es la página oob.
+  const oob = await startConsent(h, { clientId, challenge, redirectUri: OOB, resource: null }, h.userA);
+  h.state.base = 'https://otro.test';
+  const moved = await decide(h, oob, h.userA);
+  assert.equal(moved.status, 400, 'la página oob ya no es del propio origen');
+  assert.match(((await moved.json()) as { error_description: string }).error_description, /política/);
+  h.state.base = 'https://app.test';
+
+  const detail = await startConsent(h, { clientId, challenge }, h.userA);
+  const refused = await decide(h, detail, h.userA);
+  assert.equal(refused.status, 403);
+  assert.equal(await errorOf(refused), 'step_up_required');
+  refuse = false;
+  assert.equal((await decide(h, detail, h.userA)).status, 200, 'el rechazo del host no consumió el consent');
+});
+
+test('página out-of-band: el host recibe el code saneado, el error o connected', async () => {
+  const h = createHarness();
+  const view = async (qs: string) => (await (await h.app.request(`/oauth/authorized?${qs}`)).json()) as Record<string, unknown>;
+  assert.deepEqual(await view('code=oac_abc-123'), { kind: 'code', code: 'oac_abc-123', error: null, connected: false });
+  assert.deepEqual(await view('error=access_denied'), { kind: 'code', code: null, error: 'access_denied', connected: false });
+  assert.deepEqual(await view('connected=1'), { kind: 'code', code: null, error: null, connected: true });
+  assert.deepEqual(await view('code=<script>&error=x"y'), { kind: 'code', code: null, error: null, connected: false });
+});

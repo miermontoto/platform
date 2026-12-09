@@ -1,0 +1,96 @@
+// metadata (rfc 8414 / 9728) en el propio origen, dcr con las dos políticas de redirect y su tope por ip,
+// y el helper con el que la pantalla de consent decide si navegar.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { safeRedirectTarget } from '../src/redirects.js';
+import { BASE, LOOPBACK, OOB, RUNNER_RESOURCE, createHarness, errorOf, register } from './helpers.js';
+
+test('metadata: endpoints en el propio origen, s256, clientes públicos y 9728 solo de la audiencia pedible', async () => {
+  const h = createHarness();
+  const as = (await (await h.app.request('/.well-known/oauth-authorization-server')).json()) as Record<string, unknown>;
+  assert.equal(as.issuer, BASE);
+  assert.equal(as.registration_endpoint, `${BASE}/oauth/register`);
+  assert.equal(as.authorization_endpoint, `${BASE}/oauth/authorize`);
+  assert.equal(as.token_endpoint, `${BASE}/oauth/token`);
+  assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
+  assert.deepEqual(as.token_endpoint_auth_methods_supported, ['none']);
+  assert.deepEqual(as.grant_types_supported, ['authorization_code', 'refresh_token']);
+
+  const prm = (await (await h.app.request('/.well-known/oauth-protected-resource/api/runner')).json()) as Record<string, unknown>;
+  assert.equal(prm.resource, RUNNER_RESOURCE);
+  assert.deepEqual(prm.authorization_servers, [BASE]);
+  assert.equal((await h.app.request('/.well-known/oauth-protected-resource/mcp')).status, 404, '/mcp solo se acuña por run');
+});
+
+test("dcr 'runner': solo la página oob exacta del origen y http loopback en /callback", async () => {
+  const h = createHarness();
+  const rejected = [
+    'javascript:alert(document.domain)//',
+    'data:text/html,<script>alert(1)</script>',
+    'http://evil.example/callback',
+    'https://claude.ai/api/mcp/auth_callback',
+    'https://evil.example/oauth/authorized',
+    `${OOB}?x=1`,
+    `${OOB}#frag`,
+    'http://127.0.0.1:9/other',
+    'http://user:pw@127.0.0.1:9/callback',
+  ];
+  for (const uri of rejected) {
+    const res = await register(h, [LOOPBACK, uri]);
+    assert.equal(res.status, 400, uri);
+    assert.equal(await errorOf(res), 'invalid_redirect_uri', uri);
+  }
+  for (const uris of [[OOB, LOOPBACK], ['http://localhost:1/callback'], ['http://[::1]:1/callback']]) {
+    const res = await register(h, uris);
+    assert.equal(res.status, 201, uris.join());
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.match(String(body.client_id), /^ocl_/);
+    assert.equal(body.token_endpoint_auth_method, 'none');
+    assert.deepEqual(body.redirect_uris, uris);
+  }
+});
+
+test("dcr 'https': https y loopback; javascript:, data: y http no loopback fuera", async () => {
+  const h = createHarness({ redirects: 'https' });
+  for (const uri of ['javascript:alert(1)//', 'data:text/html,x', 'http://evil.example/cb', 'https://ok.example/cb#f', 'ftp://x/cb']) {
+    const res = await register(h, [uri]);
+    assert.equal(res.status, 400, uri);
+    assert.equal(await errorOf(res), 'invalid_redirect_uri', uri);
+  }
+  for (const uri of ['https://claude.ai/api/mcp/auth_callback', 'http://localhost:3118/callback', 'http://127.0.0.1:9/any/path']) {
+    assert.equal((await register(h, [uri])).status, 201, uri);
+  }
+});
+
+test('dcr: solo clientes públicos, metadata válida y sin redirect_uris no hay registro', async () => {
+  const h = createHarness();
+  const post = (body: unknown) => h.app.request('/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal(await errorOf(await post({ redirect_uris: [LOOPBACK], token_endpoint_auth_method: 'client_secret_basic' })), 'invalid_client_metadata');
+  assert.equal(await errorOf(await post({ redirect_uris: [LOOPBACK], grant_types: ['implicit'] })), 'invalid_client_metadata');
+  assert.equal(await errorOf(await post({ redirect_uris: [LOOPBACK], response_types: ['token'] })), 'invalid_client_metadata');
+  assert.equal(await errorOf(await post({ redirect_uris: [] })), 'invalid_redirect_uri');
+  assert.equal(await errorOf(await post({ client_name: 'x' })), 'invalid_redirect_uri');
+  assert.equal((await h.app.request('/oauth/register', { method: 'POST', body: 'nope' })).status, 400);
+});
+
+test('dcr: tope por ip con retry-after; otra ip sigue registrando', async () => {
+  const h = createHarness({ perIpPerHour: 2 });
+  const from = (ip: string) => register(h, [LOOPBACK], { 'x-forwarded-for': `${ip}, 10.0.0.1` });
+  assert.equal((await from('203.0.113.5')).status, 201);
+  assert.equal((await from('203.0.113.5')).status, 201);
+  const limited = await from('203.0.113.5');
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  assert.equal((await from('203.0.113.6')).status, 201);
+});
+
+test('safeRedirectTarget: la pantalla solo navega a destinos de la política', () => {
+  assert.equal(safeRedirectTarget(`${OOB}?code=abc`, 'runner', BASE), `${OOB}?code=abc`);
+  assert.ok(safeRedirectTarget(`${LOOPBACK}?code=abc&state=s`, 'runner', BASE));
+  for (const to of ['javascript:alert(1)//', 'data:text/html,x', 'https://evil.example/oauth/authorized?code=x', 'http://evil.example/callback?code=x', 'nope']) {
+    assert.equal(safeRedirectTarget(to, 'runner', BASE), null, to);
+  }
+  assert.ok(safeRedirectTarget('https://claude.ai/cb?code=x', 'https', BASE));
+  assert.equal(safeRedirectTarget('javascript:alert(1)//', 'https', BASE), null);
+  assert.equal(safeRedirectTarget('http://evil.example/cb?code=x', 'https', BASE), null);
+});
