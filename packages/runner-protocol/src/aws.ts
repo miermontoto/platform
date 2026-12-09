@@ -55,9 +55,10 @@ export const AGENT_AWS_READ_COMMANDS = [
 // entorno en claro, plantillas con parámetros): lambda get-function cubre también get-function-configuration (sus
 // variables de entorno) y el resto de get-function-*; cloudformation get-template cubre get-template-summary. luego,
 // las mismas variables por otras lecturas (listados, tareas, jobs, builds), el user data y la consola de arranque, las
-// entradas y salidas de ejecuciones y lo que acuña credenciales con un verbo de lectura. algunos servicios no están en AGENT_AWS_READ_SERVICES: el deny es la red por
-// si el allow los suma (o lo acota solo el verbo, como el parse del claim legacy del daemon). lo que quede lo cierra
-// una allowlist de operaciones por servicio, no más prefijos.
+// entradas y salidas de ejecuciones y lo que acuña credenciales con un verbo de lectura. algunos servicios no están en
+// AGENT_AWS_READ_SERVICES: el deny es la red por si el allow los suma o si solo acota el verbo (el claim del cable
+// legacy del daemon sin el render de toolset_v1 acepta cualquier servicio). lista cerrada en P2: lo que quede lo
+// cierra una allowlist de operaciones por servicio, no más prefijos.
 export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'secretsmanager get-secret-value',
   'secretsmanager batch-get-secret-value',
@@ -110,8 +111,43 @@ export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'stepfunctions describe-execution',
   'stepfunctions get-execution-history',
   'scheduler get-schedule',
+  // glue get-trigger cubre get-triggers.
+  'glue batch-get-jobs',
+  'glue get-trigger',
+  'glue batch-get-triggers',
+  // parámetros de comandos, automatizaciones y tareas de mantenimiento (TaskParameters).
+  'ssm list-commands',
+  'ssm get-automation-execution',
+  'ssm describe-automation-executions',
+  'ssm get-maintenance-window-task',
+  'ssm get-maintenance-window-execution-task',
+  'ssm describe-maintenance-window-tasks',
+  // la LaunchSpecification con su UserData.
+  'ec2 describe-spot-instance-requests',
+  'ec2 describe-spot-fleet-requests',
+  // la entrada que se manda al destino.
+  'events list-targets-by-rule',
+  'pipes describe-pipe',
+  // no es una lectura: saca una tarea de la cola.
+  'stepfunctions get-activity-task',
+  // descargas firmadas: el código de la capa, las capas de la imagen (su config lleva el ENV).
+  'lambda get-layer-version',
+  'ecr get-download-url-for-layer',
+  // las variables de stage (apigateway get-stage cubre get-stages) y los endpoints http con su token.
+  'apigateway get-stage',
+  'apigatewayv2 get-stage',
+  'sns list-subscriptions',
+  'sns get-subscription-attributes',
   // acuñan credenciales con un verbo de lectura.
   'sts get-session-token',
   'sts get-federation-token',
   'codeartifact get-authorization-token',
+  'sts get-web-identity-token',
+  'ecr-public get-login-password',
+  'ecr-public get-authorization-token',
+  'sso get-role-credentials',
+  'cognito-identity get-credentials-for-identity',
+  'cognito-identity get-open-id-token',
+  'redshift-serverless get-credentials',
+  'lightsail get-instance-access-details',
 ] as const;
