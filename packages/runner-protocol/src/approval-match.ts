@@ -11,16 +11,17 @@
 //   preguntar) y una entrada recortada tampoco (lo que no se ve puede no casar: permissions.ts no la mira).
 // - la shell (revisión de seguridad; desde P2 el prefijo se niega por defecto): la regla es el comando EXACTO
 //   (`Bash(<comando>)`), salvo que lleve un separador `--` y lo anterior empiece por un runner de tests conocido
-//   (BASH_TEST_RUNNERS; entre su orden y su subcomando solo opciones y el valor de una larga, `pnpm --filter api test`,
-//   salvo si la orden ya es un lanzador: `npx vitest`, `node --test`): entonces el prefijo hasta él con comodín
-//   (`Bash(<prefijo>:*)`), sin acabar en una opción (`-c`, `-e`…) y nunca si otra de sus palabras (por su nombre base)
-//   es una shell, un envoltorio o un intérprete, también con versión (bash, env, sudo, xargs, npx, dlx, python3.12,
-//   node22…), ni si lleva un lanzador por su subcomando (uv run, pnpm exec, cargo run…): su prefijo dejaría pasar
-//   cualquier cosa. un runner de tests corre el código del repo por definición: su regla confía en el repo (lo de
-//   detrás aún elige ficheros o config que cargar). un comando con operadores, comillas, variables, escapes o comodines
-//   del cli (`*`, que en una regla «exacta» el cli leería como comodín) no ofrece regla: solo esa vez. approvalCovers
-//   vuelve a comprobar la forma de la regla (approvalOffered: una que no saldría hoy de aquí, como un prefijo de antes
-//   de P2 que no es un runner, no cubre nada) y que lo que va tras el prefijo no lleve comillas, variables ni escapes.
+//   (BASH_TEST_RUNNERS; entre su orden y su subcomando solo las opciones de su tabla, RUNNER_OPTIONS, o un
+//   `--opción=valor`: `pnpm --filter api test`; nada si la orden ya es un lanzador: `npx vitest`, `node --test`):
+//   entonces el prefijo hasta él con comodín (`Bash(<prefijo>:*)`), sin acabar en una opción (`-c`, `-e`…) y nunca si
+//   otra de sus palabras (por su nombre base) es una shell, un envoltorio o un intérprete, también con versión (bash,
+//   env, sudo, xargs, npx, dlx, python3.12, node22…), ni si lleva un lanzador por su subcomando (uv run, pnpm exec,
+//   cargo run…): su prefijo dejaría pasar cualquier cosa. un runner de tests corre el código del repo por definición:
+//   su regla confía en el repo (lo de detrás aún elige ficheros o config que cargar). un comando con operadores,
+//   comillas, variables, escapes o comodines del cli (`*`, que en una regla «exacta» el cli leería como comodín) no
+//   ofrece regla: solo esa vez. approvalCovers vuelve a comprobar la forma de la regla (approvalOffered: una que no
+//   saldría hoy de aquí, como un prefijo de antes de P2 que no es un runner, no cubre nada) y que lo que va tras el
+//   prefijo no lleve comillas, variables ni escapes.
 // - las escrituras (Edit, Write, MultiEdit) y el resto de tools: la tool entera. la web: su dominio.
 
 /** largo de una regla «siempre aquí» (el de un id de tool que el daemon acepta). */
@@ -52,36 +53,60 @@ const WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 // intérpretes por su nombre, con o sin versión (python3.12, node22, perl5.36).
 const INTERPRETER_RE = /^(python|node|ruby|perl|php|pypy|lua)\d*(\.\d+)*$/;
-// lanzadores por su subcomando: `<orden> <subcomando>` ejecuta lo que venga detrás.
+// lanzadores por su subcomando: `<orden> <subcomando>` ejecuta lo que venga detrás. sin `pnpm run`/`npm run`: los
+// scripts del repo son de fiar por diseño. npm create e innit son alias de npm init (npm 10, cmd-list).
 const LAUNCHER_SUBCOMMANDS: ReadonlySet<string> = new Set([
-  'uv run', 'uv tool', 'poetry run', 'pipenv run', 'pnpm exec', 'pnpm dlx', 'npm exec', 'npm x', 'yarn exec',
-  'yarn dlx', 'cargo run', 'go run', 'bundle exec',
+  'uv run', 'uv tool', 'poetry run', 'pipenv run', 'pnpm exec', 'pnpm dlx', 'pnpm create', 'npm exec', 'npm x',
+  'npm init', 'npm create', 'npm innit', 'yarn exec', 'yarn dlx', 'yarn create', 'yarn node', 'cargo run', 'go run',
+  'bundle exec',
 ]);
-// una opción larga sin `=`: la palabra que la sigue puede ser su valor (`--filter api`).
-const LONG_OPTION_RE = /^--[^=]+$/;
+// las opciones que un runner admite entre su orden y su subcomando (true: su valor va en la palabra siguiente), de su
+// ayuda o sus docs: pnpm 11 (-s es --sequential), npm 10 (-w es --workspace, no --workspace-root como en pnpm) y
+// yarn. cualquier otra, salvo un `--opción=valor`, no da prefijo: el cli real puede leer su siguiente palabra como
+// valor y el subcomando como otro (`npm --userconfig test x zx` corre `npm x zx`).
+const RUNNER_OPTIONS: Readonly<Record<string, Readonly<Record<string, boolean>>>> = {
+  pnpm: {
+    '--filter': true, '-F': true, '--dir': true, '-C': true,
+    '--recursive': false, '-r': false, '--workspace-root': false, '-w': false, '--parallel': false,
+    '--silent': false, '-s': false,
+  },
+  npm: {
+    '--workspace': true, '-w': true, '--prefix': true, '-C': true,
+    '--workspaces': false, '-ws': false, '--silent': false, '-s': false,
+  },
+  yarn: { '--cwd': true },
+};
+// una opción larga con su valor pegado (`--filter=api`).
+const LONG_OPTION_VALUE_RE = /^--[^=]+=/;
 // el nombre base de una palabra (`/usr/bin/env` → `env`).
 const baseName = (token: string): string => token.slice(token.lastIndexOf('/') + 1);
 
 /** ¿alguna palabra de este prefijo ejecuta lo que venga detrás? una shell, un envoltorio o un intérprete (por su nombre
  *  base, también con versión; salvo en los índices de `named`, las palabras de un runner) o un lanzador por su
- *  subcomando (`uv run`, `pnpm exec`…, entre medias solo opciones: `npm --foo x` también cuenta). */
+ *  subcomando con CUALQUIER palabra posterior que no sea una opción (`npm --foo x`, `npm --userconfig test x`). */
 export const bashPrefixLaunches = (tokens: readonly string[], named: readonly number[] = []): boolean =>
   tokens.some((token, i) => {
     const name = baseName(token);
-    const sub = tokens.slice(i + 1).find((t) => !OPTION_RE.test(t));
     const runs = !named.includes(i) && (WRAPPER_COMMANDS.has(name) || INTERPRETER_RE.test(name));
-    return runs || LAUNCHER_SUBCOMMANDS.has(`${name} ${sub}`);
+    return runs || tokens.slice(i + 1).some((t) => !OPTION_RE.test(t) && LAUNCHER_SUBCOMMANDS.has(`${name} ${t}`));
   });
 
-// los índices de las palabras de un runner con el que empieza el prefijo (la orden, y su subcomando tras opciones y el
-// valor de una larga), o null. un runner cuya orden ya es un lanzador (npx, node) lleva el subcomando pegado: sus
-// opciones eligen qué se ejecuta (`npx --package x vitest`).
+// el índice de la primera palabra que no es una opción de RUNNER_OPTIONS (ni su valor) ni un `--opción=valor`, o -1
+// si antes hay una opción que no está en la tabla.
+const subAt = (tokens: readonly string[], options: Readonly<Record<string, boolean>>, at: number): number => {
+  const token = tokens[at];
+  if (token === undefined || !OPTION_RE.test(token)) return at;
+  if (LONG_OPTION_VALUE_RE.test(token)) return subAt(tokens, options, at + 1);
+  return Object.hasOwn(options, token) ? subAt(tokens, options, at + (options[token] ? 2 : 1)) : -1;
+};
+
+// los índices de las palabras de un runner con el que empieza el prefijo (la orden, y su subcomando tras las opciones
+// de su tabla), o null. un runner cuya orden ya es un lanzador (npx, node) lleva el subcomando pegado: sus opciones
+// eligen qué se ejecuta (`npx --package x vitest`).
 const runnerAt = (tokens: readonly string[], [command, sub]: readonly string[]): number[] | null => {
   if (tokens[0] !== command) return null;
   if (sub === undefined) return [0];
-  const at = bashPrefixLaunches([command])
-    ? 1
-    : tokens.findIndex((t, i) => i > 0 && (t === sub || !(OPTION_RE.test(t) || LONG_OPTION_RE.test(tokens[i - 1]!))));
+  const at = bashPrefixLaunches([command]) ? 1 : subAt(tokens, RUNNER_OPTIONS[command!] ?? {}, 1);
   return at > 0 && tokens[at] === sub ? [0, at] : null;
 };
 

@@ -31,6 +31,15 @@ test('un runner de tests conocido da su prefijo hasta `--`', () => {
     ['pnpm test -- --test-name-pattern x', 'pnpm test'],
     ['pnpm --filter api test -- --test-name-pattern x', 'pnpm --filter api test'],
     ['pnpm --filter=api test -- -t x', 'pnpm --filter=api test'],
+    ['pnpm -F api test -- x', 'pnpm -F api test'],
+    ['pnpm -r test -- x', 'pnpm -r test'],
+    ['pnpm -C packages/api -s test -- x', 'pnpm -C packages/api -s test'],
+    ['npm -w api test -- x', 'npm -w api test'],
+    ['npm --workspaces --silent test -- x', 'npm --workspaces --silent test'],
+    ['yarn --cwd packages/api test -- x', 'yarn --cwd packages/api test'],
+    ['npx vitest -- x', 'npx vitest'],
+    ['go test ./... -- x', 'go test ./...'],
+    ['node --test -- x', 'node --test'],
     ['npm test -- --grep login', 'npm test'],
     ['yarn test -- -u', 'yarn test'],
     ['npx vitest run -- src/a.test.ts', 'npx vitest run'],
@@ -64,6 +73,12 @@ test('lanzadores por su subcomando: nunca prefijo', () => {
     'cargo --locked run -- x',
     'go run ./cmd/tool -- x',
     'bundle exec rspec -- spec/a_spec.rb',
+    'pnpm create vite -- x',
+    'npm init vite -- x',
+    'npm create vite -- x',
+    'npm innit vite -- x',
+    'yarn create vite -- x',
+    'yarn node x.js -- y',
   ].forEach((command) => assert.equal(offered(command), exact(command), command));
 });
 
@@ -100,6 +115,23 @@ test('un runner con un lanzador, un intérprete o lo que elige el código entre 
     '/usr/bin/env FOO=1 make -- x',
     'bash -c ls',
   ].forEach((command) => assert.equal(offered(command), exact(command), command));
+});
+
+test('entre la orden de un runner y su subcomando solo las opciones de su tabla: el cli real puede leer otra cosa', () => {
+  [
+    'npm --userconfig test x zx -- a.mjs',
+    'pnpm --filter test create foo -- x',
+    'yarn --cwd test create foo -- x',
+    'npm --unknown test -- x',
+    'pnpm test exec -- x',
+    'pnpm --reporter silent test -- x',
+    'pnpm -w api test -- x',
+    'go -C dir test -- x',
+  ].forEach((command) => assert.equal(offered(command), exact(command), command));
+  const stale = 'Bash(npm --userconfig test x zx:*)';
+  assert.equal(approvalOffered(stale), false);
+  assert.equal(covers(stale, 'npm --userconfig test x zx s.mjs'), false);
+  assert.equal(approvalOffered('Bash(pnpm -F api test:*)'), true);
 });
 
 test('cubre: la regla exacta, el prefijo de un runner sin operadores y el dominio exacto', () => {
@@ -149,7 +181,7 @@ test('approvalOffered: la forma de lo que sale de suggestApproval', () => {
 
 test('bashPrefixLaunches: shells, envoltorios, intérpretes con versión y lanzadores por subcomando', () => {
   [['git', 'push'], ['docker', 'compose'], ['pnpm', 'test'], ['make', 'test']].forEach((tokens) => assert.equal(bashPrefixLaunches(tokens), false, tokens.join(' ')));
-  [['uv', 'run'], ['cargo', '--locked', 'run'], ['npm', '--foo', 'x'], ['/usr/bin/env', 'x'], ['sudo', 'systemctl'], ['python3.12'], ['node22', 'x.js'], ['pnpm', '--filter', 'x', 'exec'], ['bundle', 'exec']].forEach((tokens) =>
+  [['uv', 'run'], ['cargo', '--locked', 'run'], ['npm', '--foo', 'x'], ['npm', '--userconfig', 'test', 'x'], ['pnpm', 'test', 'exec'], ['/usr/bin/env', 'x'], ['sudo', 'systemctl'], ['python3.12'], ['node22', 'x.js'], ['pnpm', '--filter', 'x', 'exec'], ['bundle', 'exec']].forEach((tokens) =>
     assert.equal(bashPrefixLaunches(tokens), true, tokens.join(' ')),
   );
 });
