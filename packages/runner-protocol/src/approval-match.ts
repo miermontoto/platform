@@ -9,14 +9,18 @@
 //   proceso ya arrancó con su allow) la plataforma responde sola a lo que cubre `approvalCovers`, que es más estrecho
 //   que el del cli a propósito: un comando con operadores de shell nunca casa (el cli parte `a && b`; aquí se vuelve a
 //   preguntar) y una entrada recortada tampoco (lo que no se ve puede no casar: permissions.ts no la mira).
-// - la shell (revisión de seguridad): la regla es el comando EXACTO (`Bash(<comando>)`), salvo que lleve un separador
-//   `--` (lo que sigue suele ser argumentos de un runner de tests): entonces el prefijo hasta él con comodín
-//   (`Bash(<prefijo>:*)`), de al menos dos palabras, sin acabar en una opción (`-c`, `-e`…) y nunca si alguna de sus
-//   palabras (por su nombre base) es una shell, un intérprete o un lanzador (bash, node, python, env, sudo, xargs,
-//   npx, dlx…: su prefijo dejaría pasar cualquier cosa). un comando con operadores, comillas, variables, escapes o
-//   comodines del cli (`*`, que en una regla «exacta» el cli leería como comodín) no ofrece regla: solo esa vez.
-//   approvalCovers vuelve a comprobar la forma de la regla (una que no saldría de aquí no cubre nada) y que lo que va
-//   tras el prefijo no lleve comillas, variables ni escapes.
+// - la shell (revisión de seguridad; desde P2 el prefijo se niega por defecto): la regla es el comando EXACTO
+//   (`Bash(<comando>)`), salvo que lleve un separador `--` y lo anterior empiece por un runner de tests conocido
+//   (BASH_TEST_RUNNERS; entre su orden y su subcomando solo opciones y el valor de una larga, `pnpm --filter api test`,
+//   salvo si la orden ya es un lanzador: `npx vitest`, `node --test`): entonces el prefijo hasta él con comodín
+//   (`Bash(<prefijo>:*)`), sin acabar en una opción (`-c`, `-e`…) y nunca si otra de sus palabras (por su nombre base)
+//   es una shell, un envoltorio o un intérprete, también con versión (bash, env, sudo, xargs, npx, dlx, python3.12,
+//   node22…), ni si lleva un lanzador por su subcomando (uv run, pnpm exec, cargo run…): su prefijo dejaría pasar
+//   cualquier cosa. un runner de tests corre el código del repo por definición: su regla confía en el repo (lo de
+//   detrás aún elige ficheros o config que cargar). un comando con operadores, comillas, variables, escapes o comodines
+//   del cli (`*`, que en una regla «exacta» el cli leería como comodín) no ofrece regla: solo esa vez. approvalCovers
+//   vuelve a comprobar la forma de la regla (approvalOffered: una que no saldría hoy de aquí, como un prefijo de antes
+//   de P2 que no es un runner, no cubre nada) y que lo que va tras el prefijo no lleve comillas, variables ni escapes.
 // - las escrituras (Edit, Write, MultiEdit) y el resto de tools: la tool entera. la web: su dominio.
 
 /** largo de una regla «siempre aquí» (el de un id de tool que el daemon acepta). */
@@ -26,8 +30,13 @@ const BASH_TOOL = 'Bash';
 const WEB_FETCH_TOOL = 'WebFetch';
 // el separador de opciones: lo que va detrás no entra en el prefijo.
 const OPTIONS_END = '--';
-// palabras mínimas de un prefijo con comodín.
-const BASH_PREFIX_MIN_TOKENS = 2;
+// los runners de tests (orden y subcomando, si lo lleva): el único prefijo con comodín que se ofrece. corren la suite
+// del repo (su script `test`, sus ficheros de test), no un programa que elija lo que va detrás. sin `python -m pytest`
+// ni `pnpm exec vitest`: un intérprete o un lanzador delante nunca da prefijo.
+const BASH_TEST_RUNNERS = [
+  'pnpm test', 'npm test', 'yarn test', 'npx vitest', 'npx jest', 'pytest', 'go test', 'cargo test', 'node --test',
+] as const;
+const RUNNERS: readonly (readonly string[])[] = BASH_TEST_RUNNERS.map((runner) => runner.split(' '));
 // operadores que encadenan, redirigen o sustituyen: un comando con alguno no ofrece regla ni casa con una.
 const SHELL_OPERATOR_RE = /[;&|<>`\n\r]|\$\(/;
 // lo que no cabe en una regla exacta (comillas, variables, escapes) ni en un id de --allowedTools (paréntesis, comas).
@@ -41,11 +50,48 @@ const WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
   'node', 'deno', 'bun', 'python', 'python3', 'perl', 'ruby', 'php', 'lua', 'awk', 'gawk', 'osascript',
   'tsx', 'ts-node', 'npx', 'pnpx', 'bunx', 'uvx', 'pipx', 'dlx', 'exec',
 ]);
+// intérpretes por su nombre, con o sin versión (python3.12, node22, perl5.36).
+const INTERPRETER_RE = /^(python|node|ruby|perl|php|pypy|lua)\d*(\.\d+)*$/;
+// lanzadores por su subcomando: `<orden> <subcomando>` ejecuta lo que venga detrás.
+const LAUNCHER_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'uv run', 'uv tool', 'poetry run', 'pipenv run', 'pnpm exec', 'pnpm dlx', 'npm exec', 'npm x', 'yarn exec',
+  'yarn dlx', 'cargo run', 'go run', 'bundle exec',
+]);
+// una opción larga sin `=`: la palabra que la sigue puede ser su valor (`--filter api`).
+const LONG_OPTION_RE = /^--[^=]+$/;
 // el nombre base de una palabra (`/usr/bin/env` → `env`).
 const baseName = (token: string): string => token.slice(token.lastIndexOf('/') + 1);
+
+/** ¿alguna palabra de este prefijo ejecuta lo que venga detrás? una shell, un envoltorio o un intérprete (por su nombre
+ *  base, también con versión; salvo en los índices de `named`, las palabras de un runner) o un lanzador por su
+ *  subcomando (`uv run`, `pnpm exec`…, entre medias solo opciones: `npm --foo x` también cuenta). */
+export const bashPrefixLaunches = (tokens: readonly string[], named: readonly number[] = []): boolean =>
+  tokens.some((token, i) => {
+    const name = baseName(token);
+    const sub = tokens.slice(i + 1).find((t) => !OPTION_RE.test(t));
+    const runs = !named.includes(i) && (WRAPPER_COMMANDS.has(name) || INTERPRETER_RE.test(name));
+    return runs || LAUNCHER_SUBCOMMANDS.has(`${name} ${sub}`);
+  });
+
+// los índices de las palabras de un runner con el que empieza el prefijo (la orden, y su subcomando tras opciones y el
+// valor de una larga), o null. un runner cuya orden ya es un lanzador (npx, node) lleva el subcomando pegado: sus
+// opciones eligen qué se ejecuta (`npx --package x vitest`).
+const runnerAt = (tokens: readonly string[], [command, sub]: readonly string[]): number[] | null => {
+  if (tokens[0] !== command) return null;
+  if (sub === undefined) return [0];
+  const at = bashPrefixLaunches([command])
+    ? 1
+    : tokens.findIndex((t, i) => i > 0 && (t === sub || !(OPTION_RE.test(t) || LONG_OPTION_RE.test(tokens[i - 1]!))));
+  return at > 0 && tokens[at] === sub ? [0, at] : null;
+};
+
 // ¿vale este prefijo para una regla con comodín? (ver cabecera)
-const prefixAllowed = (tokens: readonly string[]): boolean =>
-  tokens.length >= BASH_PREFIX_MIN_TOKENS && !tokens.some((t) => WRAPPER_COMMANDS.has(baseName(t))) && !OPTION_RE.test(tokens.at(-1)!);
+function prefixAllowed(tokens: readonly string[]): boolean {
+  const runner = RUNNERS.map((r) => runnerAt(tokens, r)).find((words) => words !== null);
+  if (!runner || tokens.some((t) => t === '' || t === OPTIONS_END)) return false;
+  const last = tokens.length - 1;
+  return !bashPrefixLaunches(tokens, runner) && !(OPTION_RE.test(tokens[last]!) && !runner.includes(last));
+}
 // forma de las reglas con argumento que se generan aquí.
 const BASH_PREFIX_RULE_RE = /^Bash\((.+):\*\)$/;
 const BASH_EXACT_RULE_RE = /^Bash\((.+)\)$/;
@@ -95,20 +141,37 @@ export function suggestApproval(toolName: string, input: Record<string, unknown>
   return rule !== null && rule.length <= AGENT_PERMISSION_APPROVAL_MAX_CHARS ? rule : null;
 }
 
+// ¿el cuerpo de una regla de shell tiene la forma que da bashRule? (sin operadores ni lo inseguro, espacios simples)
+const bashBodyShaped = (body: string): boolean =>
+  !SHELL_OPERATOR_RE.test(body) && !EXACT_UNSAFE_RE.test(body) && body.trim().split(/\s+/).join(' ') === body;
+
+/** ¿saldría hoy esta regla de suggestApproval, por su forma? una guardada que no (un prefijo de antes de P2 que no es
+ *  un runner de tests, `Bash` entero) no cubre nada, y quien pase las guardadas al allow del cli debería descartarla. */
+export function approvalOffered(rule: string): boolean {
+  if (rule.length > AGENT_PERMISSION_APPROVAL_MAX_CHARS) return false;
+  const prefix = BASH_PREFIX_RULE_RE.exec(rule);
+  if (prefix) return bashBodyShaped(prefix[1]!) && prefixAllowed(prefix[1]!.split(' '));
+  const exact = BASH_EXACT_RULE_RE.exec(rule);
+  if (exact) return bashBodyShaped(exact[1]!);
+  const domain = DOMAIN_RULE_RE.exec(rule);
+  if (domain) return !RULE_UNSAFE_RE.test(domain[1]!);
+  return TOOL_ID_RE.test(rule) && rule !== BASH_TOOL && rule !== WEB_FETCH_TOOL;
+}
+
 /** ¿la regla aprobada cubre esta petición? (más estrecho que el matcher del cli: ver cabecera; la entrada, sin recortar). */
 export function approvalCovers(rule: string, toolName: string, input: Record<string, unknown>): boolean {
-  if (rule === toolName) return toolName !== BASH_TOOL;
+  if (!approvalOffered(rule)) return false;
+  if (rule === toolName) return true;
   const command = toolName === BASH_TOOL ? commandOf(input) : null;
   const simple = command !== null && !SHELL_OPERATOR_RE.test(command);
   const prefix = BASH_PREFIX_RULE_RE.exec(rule);
   if (prefix) {
     const body = prefix[1]!;
-    const shaped = !EXACT_UNSAFE_RE.test(body) && prefixAllowed(body.split(' '));
     const rest = simple && command.startsWith(`${body} `) ? command.slice(body.length + 1) : null;
-    return shaped && simple && (command === body || (rest !== null && !EXACT_UNSAFE_RE.test(rest)));
+    return simple && (command === body || (rest !== null && !EXACT_UNSAFE_RE.test(rest)));
   }
   const exact = BASH_EXACT_RULE_RE.exec(rule);
-  if (exact) return simple && !EXACT_UNSAFE_RE.test(exact[1]!) && command === exact[1];
+  if (exact) return simple && command === exact[1];
   const domain = DOMAIN_RULE_RE.exec(rule);
   return domain !== null && toolName === WEB_FETCH_TOOL && hostOf(input) === domain[1];
 }
