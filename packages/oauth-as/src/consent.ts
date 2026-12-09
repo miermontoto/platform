@@ -11,10 +11,10 @@ export class PendingConsents {
   private readonly pending = new Map<string, { query: string; expiresAt: number }>();
   private readonly csrfKey = randomBytes(SECRET_BYTES);
 
-  /** id del consent nuevo; null si hay demasiados en vuelo. */
-  create(query: string): string | null {
-    if (this.pending.size >= CONSENT_MAX_PENDING) this.sweep();
-    if (this.pending.size >= CONSENT_MAX_PENDING) return null;
+  /** id del consent nuevo; con el mapa lleno cae el más viejo (orden de inserción), que con un ttl único es
+   * también el primero en caducar: un flood desplaza consents, no le cierra la puerta a nadie. */
+  create(query: string): string {
+    if (this.pending.size >= CONSENT_MAX_PENDING) this.pending.delete(this.pending.keys().next().value as string);
     const id = randomBytes(SECRET_BYTES).toString('base64url');
     this.pending.set(id, { query, expiresAt: Date.now() + OAUTH_TTL_MS.consent });
     return id;

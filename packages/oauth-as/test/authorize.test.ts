@@ -1,7 +1,10 @@
-// authorize y consent: validación sin redirigir nunca a un destino sin verificar, la vista para la pantalla
+// authorize y consent: validación sin redirigir nunca a un destino sin verificar, tope por ip, consents
+// pendientes acotados (el flood desplaza a los viejos, no cierra la puerta), la vista para la pantalla
 // del host y una decisión ligada a la sesión (csrf, sec-fetch-site, json o form) de un solo uso.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PendingConsents } from '../src/consent.js';
+import { AUTHORIZE_PER_IP_PER_HOUR, CONSENT_MAX_PENDING } from '../src/constants.js';
 import {
   LOOPBACK,
   MCP_RESOURCE,
@@ -19,6 +22,33 @@ import {
   startConsent,
   tables,
 } from './helpers.js';
+
+test('authorize: tope por x-real-ip con retry-after, aunque el authorize sea inválido; otra ip sigue', async () => {
+  const h = createHarness();
+  const clientId = await registerClient(h);
+  const path = authorizePath({ clientId, challenge: pkce().challenge });
+  const from = (ip: string, spoofed = '198.51.100.1') => h.app.request(path, { headers: { 'x-real-ip': ip, 'x-forwarded-for': spoofed } });
+  const burst = await Promise.all(Array.from({ length: AUTHORIZE_PER_IP_PER_HOUR }, (_, i) => from('203.0.113.7', `198.51.100.${i}`)));
+  assert.ok(burst.every((res) => res.status === 200));
+  const limited = await from('203.0.113.7', '198.51.100.250');
+  assert.equal(limited.status, 429);
+  assert.equal(await errorOf(limited), 'temporarily_unavailable');
+  assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  assert.equal((await h.app.request('/oauth/authorize?client_id=x', { headers: { 'x-real-ip': '203.0.113.7' } })).status, 429);
+  assert.equal((await from('203.0.113.8')).status, 200);
+});
+
+test('consents pendientes: con el mapa lleno cae el más viejo y el nuevo entra', () => {
+  const consents = new PendingConsents();
+  const oldest = consents.create('q=oldest');
+  const second = consents.create('q=second');
+  Array.from({ length: CONSENT_MAX_PENDING - 2 }, (_, i) => consents.create(`q=${i}`));
+  const newest = consents.create('q=newest');
+  assert.equal(consents.peek(oldest), null, 'el más viejo cae');
+  assert.equal(consents.peek(second), 'q=second');
+  assert.equal(consents.peek(newest), 'q=newest');
+  assert.equal(consents.consume(newest), true);
+});
 
 test('authorize: params inválidos dan error json, nunca redirect', async () => {
   const h = createHarness();

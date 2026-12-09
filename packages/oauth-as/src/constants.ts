@@ -32,6 +32,8 @@ export const OAUTH_TTL_MS = {
 export const RATE_LIMIT_WINDOW_MS = 60 * MINUTE_MS;
 export const RATE_LIMIT_MAX_KEYS = 10_000;
 export const CONSENT_MAX_PENDING = 1_000;
+// vincular pide 1–2: sobra para recargas o una nat compartida, y una ip ocupa ≤ 120 de los 1000 consents vivos.
+export const AUTHORIZE_PER_IP_PER_HOUR = 60;
 
 // prefijos legibles para el escaneo de secretos; el resto son 32 bytes aleatorios.
 export const TOKEN_PREFIX = { client: 'ocl_', code: 'oac_', access: 'oat_', refresh: 'ort_' } as const;
@@ -66,7 +68,6 @@ export const HTTP = {
   notFound: 404,
   unsupportedMedia: 415,
   tooMany: 429,
-  unavailable: 503,
 } as const;
 
 // códigos de error de rfc 6749 / 7591 / 8707.

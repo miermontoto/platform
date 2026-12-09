@@ -10,6 +10,7 @@
 //   json o form; con form responde 303 (pantalla sin js), con json { redirectTo }.
 import { Hono, type Context, type Env } from 'hono';
 import {
+  AUTHORIZE_PER_IP_PER_HOUR,
   AUTH_METHOD_NONE,
   CONTENT_TYPE,
   DCR_LIMITS,
@@ -156,9 +157,18 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
   const allAudiences = Object.keys(audiences);
   const store = new OAuthStore<G, S>(opts.getDb, opts.tables, new Set(allAudiences));
   const consents = new PendingConsents();
-  const limiter = new WindowLimiter(opts.registration.perIpPerHour);
+  const registerLimiter = new WindowLimiter(opts.registration.perIpPerHour);
+  // el authorize crea consents sin sesión: su propio tope por ip, aparte del de dcr.
+  const authorizeLimiter = new WindowLimiter(AUTHORIZE_PER_IP_PER_HOUR);
   const clientIp = opts.registration.clientIp ?? proxiedIp;
   const baseOf = (c: Context<E>): string => opts.baseUrl(c).replace(TRAILING_SLASHES, '');
+  // gasta un intento del tope de la ip; agotado, el 429 con retry-after.
+  const throttled = (c: Context<E>, limiter: WindowLimiter, what: string): Response | null => {
+    const waitMs = limiter.take(clientIp(c));
+    if (waitMs <= 0) return null;
+    c.header(HEADER.retryAfter, String(Math.ceil(waitMs / MS_PER_S)));
+    return c.json(oauthError(OAUTH_ERROR.temporarilyUnavailable, `demasiados ${what}; reintenta más tarde`), HTTP.tooMany);
+  };
 
   // audiencia (entre `names`) cuyo recurso canónico es `resource`; null si ninguna.
   const audienceOf = (base: string, resource: string, names: readonly string[]): string | null =>
@@ -222,11 +232,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
 
   router.post(OAUTH_PATH.register, async (c) => {
     c.header(HEADER.cacheControl, NO_STORE);
-    const waitMs = limiter.take(clientIp(c));
-    if (waitMs > 0) {
-      c.header(HEADER.retryAfter, String(Math.ceil(waitMs / MS_PER_S)));
-      return c.json(oauthError(OAUTH_ERROR.temporarilyUnavailable, 'demasiados registros; reintenta más tarde'), HTTP.tooMany);
-    }
+    const limited = throttled(c, registerLimiter, 'registros');
+    if (limited) return limited;
     const meta = readClientMetadata(await c.req.json().catch(() => null), policy, baseOf(c));
     if (!meta.ok) return c.json(oauthError(meta.error, meta.description), HTTP.badRequest);
     const client = store.registerClient(meta.value);
@@ -246,11 +253,12 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
 
   router.get(OAUTH_PATH.authorize, async (c) => {
     c.header(HEADER.cacheControl, NO_STORE);
+    const limited = throttled(c, authorizeLimiter, 'authorize');
+    if (limited) return limited;
     const query = new URL(c.req.url).search.slice(1);
     const parsed = parseAuthorize(c, query);
     if (!parsed.ok) return c.json(oauthError(parsed.error, parsed.description), HTTP.badRequest);
     const id = consents.create(query);
-    if (!id) return c.json(oauthError(OAUTH_ERROR.temporarilyUnavailable, 'demasiados consents pendientes'), HTTP.unavailable);
     return consent.page(c, { kind: 'consent', detail: await detailOf(c, id, parsed.value) });
   });
 
@@ -371,6 +379,6 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     router,
     wellKnown,
     tokens: store,
-    sweep: () => ({ ...store.sweep(), consents: consents.sweep(), rateLimitKeys: limiter.sweep() }),
+    sweep: () => ({ ...store.sweep(), consents: consents.sweep(), rateLimitKeys: registerLimiter.sweep() + authorizeLimiter.sweep() }),
   };
 }
