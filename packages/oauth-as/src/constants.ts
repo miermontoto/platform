@@ -32,6 +32,8 @@ export const OAUTH_TTL_MS = {
 export const RATE_LIMIT_WINDOW_MS = 60 * MINUTE_MS;
 export const RATE_LIMIT_MAX_KEYS = 10_000;
 export const CONSENT_MAX_PENDING = 1_000;
+// un cliente dcr es la instalación de un daemon o un cliente mcp: vincular deja 1 en vuelo; 5 cubre pestañas y reintentos.
+export const CONSENT_MAX_PENDING_PER_CLIENT = 5;
 // vincular pide 1–2: sobra para recargas o una nat compartida, y una ip ocupa ≤ 120 de los 1000 consents vivos.
 export const AUTHORIZE_PER_IP_PER_HOUR = 60;
 

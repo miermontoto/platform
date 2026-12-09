@@ -1,10 +1,10 @@
 // authorize y consent: validación sin redirigir nunca a un destino sin verificar, tope por ip, consents
-// pendientes acotados (el flood desplaza a los viejos, no cierra la puerta), la vista para la pantalla
+// pendientes acotados por cliente y en total (un flood se pisa a sí mismo), la vista para la pantalla
 // del host y una decisión ligada a la sesión (csrf, sec-fetch-site, json o form) de un solo uso.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import { PendingConsents } from '../src/consent.js';
-import { AUTHORIZE_PER_IP_PER_HOUR, CONSENT_MAX_PENDING } from '../src/constants.js';
+import { AUTHORIZE_PER_IP_PER_HOUR, CONSENT_MAX_PENDING, CONSENT_MAX_PENDING_PER_CLIENT, OAUTH_TTL_MS } from '../src/constants.js';
 import {
   LOOPBACK,
   MCP_RESOURCE,
@@ -38,16 +38,50 @@ test('authorize: tope por x-real-ip con retry-after, aunque el authorize sea inv
   assert.equal((await from('203.0.113.8')).status, 200);
 });
 
-test('consents pendientes: con el mapa lleno cae el más viejo y el nuevo entra', () => {
+const PER_CLIENT = CONSENT_MAX_PENDING_PER_CLIENT;
+const live = (consents: PendingConsents, ids: string[]) => ids.filter((id) => consents.peek(id) !== null);
+
+test('consents: sobre el tope de un cliente cae su propio más viejo, nunca el consent de otro', () => {
   const consents = new PendingConsents();
-  const oldest = consents.create('q=oldest');
-  const second = consents.create('q=second');
-  Array.from({ length: CONSENT_MAX_PENDING - 2 }, (_, i) => consents.create(`q=${i}`));
-  const newest = consents.create('q=newest');
-  assert.equal(consents.peek(oldest), null, 'el más viejo cae');
-  assert.equal(consents.peek(second), 'q=second');
-  assert.equal(consents.peek(newest), 'q=newest');
-  assert.equal(consents.consume(newest), true);
+  const real = consents.create('ocl_real', 'q=real');
+  const flood = Array.from({ length: PER_CLIENT * 3 }, (_, i) => consents.create('ocl_flood', `q=${i}`));
+  assert.equal(consents.peek(real), 'q=real');
+  assert.deepEqual(live(consents, flood), flood.slice(-PER_CLIENT), 'el flood conserva solo sus últimos');
+});
+
+test('consents: lleno el tope global cae el más viejo del cliente con más pendientes, no la vinculación de otro', () => {
+  const consents = new PendingConsents();
+  const real = consents.create('ocl_real', 'q=real');
+  const flood = Array.from({ length: CONSENT_MAX_PENDING * 2 }, (_, i) => consents.create(`ocl_flood_${Math.floor(i / PER_CLIENT)}`, `q=${i}`));
+  assert.equal(consents.peek(real), 'q=real');
+  assert.equal(live(consents, flood).length, CONSENT_MAX_PENDING - 1, 'el tope global se respeta y todo lo que cae es del flood');
+  assert.equal(live(consents, flood.slice(-1)).length, 1, 'el nuevo entra');
+});
+
+test('consents: lleno el tope global, antes que un consent vivo cae uno caducado', () => {
+  mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  try {
+    const consents = new PendingConsents();
+    consents.create('ocl_stale', 'q=stale');
+    mock.timers.tick(OAUTH_TTL_MS.consent);
+    const fresh = Array.from({ length: CONSENT_MAX_PENDING - 1 }, (_, i) => consents.create(`ocl_${Math.floor(i / PER_CLIENT)}`, `q=${i}`));
+    consents.create('ocl_new', 'q=new');
+    assert.equal(live(consents, fresh).length, fresh.length);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('authorize: el flood de un cliente no echa el consent pendiente de otro', async () => {
+  const h = createHarness();
+  const real = await registerClient(h);
+  const flooder = await registerClient(h);
+  const detail = await startConsent(h, { clientId: real, challenge: pkce().challenge }, h.userA);
+  const flood = await Promise.all(
+    Array.from({ length: PER_CLIENT + 1 }, () => h.app.request(authorizePath({ clientId: flooder, challenge: pkce().challenge }))),
+  );
+  assert.ok(flood.every((res) => res.status === 200));
+  assert.equal((await h.app.request(`/oauth/authorize/requests/${detail.request}`)).status, 200);
 });
 
 test('authorize: params inválidos dan error json, nunca redirect', async () => {

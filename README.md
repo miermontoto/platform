@@ -230,11 +230,14 @@ every('sweep oauth', HOUR_MS, oauth.sweep);
   `revokeClient(userId, clientId)`.
 
 topes por ip: `registration.perIpPerHour` en el dcr y 60/h en `GET /oauth/authorize`, que crea
-consents sin sesión (como mucho 1000 en memoria; lleno, cae el más viejo en vez de rechazar). la ip
-es `x-real-ip`, que nginx-proxy sobrescribe con `$remote_addr` (nunca `x-forwarded-for`: su primer
-salto lo pone el cliente). un ipv6 cuenta por su /64, que es lo mínimo que recibe un cliente, y un
-ipv4-mapped como su ipv4. una app sin un proxy delante que la sobrescriba debe pasar `clientIp(c)`
-(p. ej. la ip del socket).
+consents sin sesión. la ip es `x-real-ip`, que nginx-proxy sobrescribe con `$remote_addr` (nunca
+`x-forwarded-for`: su primer salto lo pone el cliente); un ipv6 cuenta por su /64, que es lo mínimo
+que recibe un cliente, y un ipv4-mapped como su ipv4. una app sin un proxy delante que la sobrescriba
+debe pasar `clientIp(c)` (p. ej. la ip del socket).
+
+los consents pendientes van en memoria, como mucho 5 por cliente dcr y 1000 en total, y nunca se
+rechaza uno nuevo: cae el más viejo del propio cliente o, con el total lleno, uno caducado o el más
+viejo del cliente con más pendientes. así un flood se pisa a sí mismo antes que a una vinculación real.
 
 las apps que no lo usan lo excluyen de su workspace (`!platform/packages/oauth-as`): así su
 lockfile congelado no ve sus dependencias.

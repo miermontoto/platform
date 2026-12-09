@@ -258,7 +258,7 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     const query = new URL(c.req.url).search.slice(1);
     const parsed = parseAuthorize(c, query);
     if (!parsed.ok) return c.json(oauthError(parsed.error, parsed.description), HTTP.badRequest);
-    const id = consents.create(query);
+    const id = consents.create(parsed.value.client.clientId, query);
     return consent.page(c, { kind: 'consent', detail: await detailOf(c, id, parsed.value) });
   });
 
