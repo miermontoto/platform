@@ -1,7 +1,8 @@
-// metadata (rfc 8414 / 9728) en el propio origen, dcr con las dos políticas de redirect y su tope por ip,
+// metadata (rfc 8414 / 9728) en el propio origen, dcr con las dos políticas de redirect y su tope por ip (ipv6 por /64),
 // y el helper con el que la pantalla de consent decide si navegar.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { rateLimitKey } from '../src/rate-limit.js';
 import { safeRedirectTarget } from '../src/redirects.js';
 import { BASE, LOOPBACK, OOB, RUNNER_RESOURCE, createHarness, errorOf, register } from './helpers.js';
 
@@ -71,6 +72,36 @@ test('dcr: solo clientes públicos, metadata válida y sin redirect_uris no hay 
   assert.equal(await errorOf(await post({ redirect_uris: [] })), 'invalid_redirect_uri');
   assert.equal(await errorOf(await post({ client_name: 'x' })), 'invalid_redirect_uri');
   assert.equal((await h.app.request('/oauth/register', { method: 'POST', body: 'nope' })).status, 400);
+});
+
+test('clave del tope: ipv4 tal cual, ipv4-mapped como su ipv4, ipv6 por su /64 y lo ilegible crudo', () => {
+  const cases: [string, string][] = [
+    ['203.0.113.9', '203.0.113.9'],
+    ['::ffff:203.0.113.9', '203.0.113.9'],
+    ['::FFFF:cb00:7109', '203.0.113.9'],
+    ['2001:db8:1:2::1', '2001:db8:1:2::/64'],
+    ['2001:0DB8:0001:0002:ffff:ffff:ffff:ffff', '2001:db8:1:2::/64'],
+    ['2001:db8::1', '2001:db8:0:0::/64'],
+    ['fe80::1%eth0', 'fe80:0:0:0::/64'],
+    ['::ffff:203.0.113.9%eth0', '203.0.113.9'],
+    ['1:2:3::4.5.6.7', '1:2:3:0::/64'],
+    ['::1', '0:0:0:0::/64'],
+    ['local', 'local'],
+    ['2001:db8::/64', '2001:db8::/64'],
+  ];
+  cases.forEach(([ip, key]) => assert.equal(rateLimitKey(ip), key, ip));
+});
+
+test('dcr: el tope ipv6 es por /64 (con zona o sin ceros) y un ipv4-mapped cuenta como su ipv4', async () => {
+  const h = createHarness({ perIpPerHour: 2 });
+  const from = (ip: string) => register(h, [LOOPBACK], { 'x-real-ip': ip });
+  assert.equal((await from('2001:db8:1:2::1')).status, 201);
+  assert.equal((await from('2001:db8:1:2:ffff:ffff:ffff:ffff')).status, 201);
+  assert.equal((await from('2001:0db8:0001:0002::abcd%eth0')).status, 429, 'mismo /64');
+  assert.equal((await from('2001:db8:1:3::1')).status, 201, 'otro /64');
+  assert.equal((await from('::ffff:203.0.113.9')).status, 201);
+  assert.equal((await from('203.0.113.9')).status, 201);
+  assert.equal((await from('::ffff:cb00:7109')).status, 429, 'el mapped es su ipv4');
 });
 
 test('dcr: tope por x-real-ip con retry-after; un x-forwarded-for falseado no abre otro', async () => {

@@ -232,8 +232,9 @@ every('sweep oauth', HOUR_MS, oauth.sweep);
 topes por ip: `registration.perIpPerHour` en el dcr y 60/h en `GET /oauth/authorize`, que crea
 consents sin sesión (como mucho 1000 en memoria; lleno, cae el más viejo en vez de rechazar). la ip
 es `x-real-ip`, que nginx-proxy sobrescribe con `$remote_addr` (nunca `x-forwarded-for`: su primer
-salto lo pone el cliente). una app sin un proxy delante que la sobrescriba debe pasar
-`clientIp(c)` (p. ej. la ip del socket).
+salto lo pone el cliente). un ipv6 cuenta por su /64, que es lo mínimo que recibe un cliente, y un
+ipv4-mapped como su ipv4. una app sin un proxy delante que la sobrescriba debe pasar `clientIp(c)`
+(p. ej. la ip del socket).
 
 las apps que no lo usan lo excluyen de su workspace (`!platform/packages/oauth-as`): así su
 lockfile congelado no ve sus dependencias.

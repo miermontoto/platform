@@ -30,7 +30,7 @@ import {
   WELL_KNOWN_PATH,
 } from './constants.js';
 import { PendingConsents } from './consent.js';
-import { WindowLimiter } from './rate-limit.js';
+import { WindowLimiter, rateLimitKey } from './rate-limit.js';
 import { REDIRECT_POLICY, isAllowedRedirectUri, matchesRegisteredUri, oobRedirectUri, type RedirectPolicy } from './redirects.js';
 import { OAuthStore, fail, type Exchange, type Failure, type RegisteredClient, type TokenPair } from './store.js';
 import type { ConsentDetail, OAuthAs, OAuthAsOptions, ScopeOptions } from './types.js';
@@ -162,9 +162,9 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
   const authorizeLimiter = new WindowLimiter(AUTHORIZE_PER_IP_PER_HOUR);
   const clientIp = opts.clientIp ?? proxiedIp;
   const baseOf = (c: Context<E>): string => opts.baseUrl(c).replace(TRAILING_SLASHES, '');
-  // gasta un intento del tope de la ip; agotado, el 429 con retry-after.
+  // gasta un intento del tope de la ip (su /64 si es ipv6); agotado, el 429 con retry-after.
   const throttled = (c: Context<E>, limiter: WindowLimiter, what: string): Response | null => {
-    const waitMs = limiter.take(clientIp(c));
+    const waitMs = limiter.take(rateLimitKey(clientIp(c)));
     if (waitMs <= 0) return null;
     c.header(HEADER.retryAfter, String(Math.ceil(waitMs / MS_PER_S)));
     return c.json(oauthError(OAUTH_ERROR.temporarilyUnavailable, `demasiados ${what}; reintenta más tarde`), HTTP.tooMany);
