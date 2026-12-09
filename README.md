@@ -17,7 +17,11 @@ packages/
               opentelemetry: trazas, logs y métricas, logger con scope, bridge de
               console.*, fetch saliente con traceparent, withSpan + rum nativo de
               openobserve (./browser) con su proxy y la subida de source maps
-  auth/       tabla canónica de sesiones + servicio de ciclo de vida
+  auth/       tabla canónica de sesiones + servicio de ciclo de vida + caja de secretos
+              (aes-256-gcm con kid, para columnas cifradas)
+  oauth-as/   servidor de autorización oauth 2.1 de una app para el daemon del runner y
+              clientes mcp: dcr, pkce s256, resource por audiencia, consent del host, refresh
+              con rotación y tokens per-run revocables (licencia propia: polyform-nc)
   ui/         componentes svelte compartidos (SettingsTabs, SessionsPanel,
               DocPage + PrivacyPolicy + Support, LanguageSwitcher) + http +
               i18n + base.css (primitivas css móvil/táctil)
@@ -180,6 +184,59 @@ source maps van a la misma. `ZO_DB_MONITORING_ENABLED` activa **Traces → Datab
 fingerprint, latencia y servicio a partir de los spans de sqlite (`db.system.name`, `db.namespace`
 = el fichero).
 
+## autorización oauth (oauth-as)
+
+servidor de autorización oauth 2.1 de una app para sus clientes públicos: el daemon del runner
+(`duckhunt-runner login <url> --as <id>`) y, si la app quiere, clientes mcp. todo en el propio
+origen, que es lo que exige el daemon: dcr (rfc 7591) con tope por ip, authorize con pkce s256 y
+`resource` (rfc 8707) por audiencia, consent del host ligado a su sesión, `/oauth/token` que
+devuelve siempre access + refresh + expires_in (también al refrescar) y metadata rfc 8414/9728.
+tokens opacos y hasheados; el refresh rota por claim condicional y un replay (de refresh o de code)
+revoca los refresh de (cliente, usuario) y sus access de cadena. espacios, spa o step-up no son
+suyos: los pone la app con los hooks de `consent`.
+
+```ts
+// db/schema.ts: drizzle-kit ve las tablas exportadas una a una
+export const oauthTables = defineOAuthTables(() => users.id);
+export const { clients: oauthClient, codes: oauthCode, accessTokens: oauthAccessToken, refreshTokens: oauthRefreshToken } = oauthTables;
+
+// app.ts
+const oauth = createOAuthAs<Grant>({
+  getDb, tables: oauthTables, baseUrl: () => env.PUBLIC_BASE_URL,
+  audiences: { runner: '/api/runner', mcp: '/mcp' },
+  authorizeAudiences: ['runner'],                 // /mcp solo se acuña con issueRunToken
+  registration: { perIpPerHour: 20, redirects: 'runner' },
+  consent: {
+    user: (c) => …,                               // { id, label } de la sesión del host, o null
+    page: (c, view) => …,                         // pinta la vista o redirige a la spa
+    grant: (c, req) => ({ grant: {} }),           // lo que guarda grant_json (o { error } → 403)
+  },
+});
+app.route('/', oauth.router).route('/', oauth.wellKnown);
+every('sweep oauth', HOUR_MS, oauth.sweep);
+```
+
+- **redirects**: `'runner'` = la página out-of-band exacta del origen (`/oauth/authorized`) + http
+  loopback en `/callback`; `'https'` = https + http loopback. cualquier otro scheme (`javascript:`,
+  `data:`…) da 400 en el registro, el authorize y la decisión. la pantalla solo navega con
+  `safeRedirectTarget` (`@platform/oauth-as/redirects`, sin node).
+- **consent**: `page` recibe `{ kind: 'consent', detail }` (cliente, antigüedad del dcr, destino,
+  audiencia, usuario y csrf) o `{ kind: 'code' }` de la página out-of-band. una spa lee
+  `GET /oauth/authorize/requests/:id` y decide con `POST /oauth/authorize/decision`
+  (`{ request, action, csrf, choice? }` en json → `{ redirectTo }`, o form → 303). el csrf es de
+  (consent, usuario): solo vale en la sesión que leyó el detalle; un `sec-fetch-site` ajeno da 403.
+- **tokens** (`TokenIssuer`, lo que usan runner-host y mcp-server): `validate(raw, audience)`,
+  `issueRunToken(subject, { runId, segment, audience, ttlMs })`, `revokeRun(runId)` y
+  `revokeClient(userId, clientId)`.
+
+las apps que no lo usan lo excluyen de su workspace (`!platform/packages/oauth-as`): así su
+lockfile congelado no ve sus dependencias.
+
+la caja de secretos de `@platform/auth` cifra columnas (tokens de terceros):
+`createSecretBox({ k1: key }, 'k1')` → `seal(texto, aad?)`, `open(sellado, aad?)` e
+`isCurrent(sellado)`. aes-256-gcm con el kid delante: rotar es añadir la clave nueva como actual y
+re-sellar al leer lo que no sea `isCurrent`.
+
 ## backups
 
 ```bash
@@ -327,6 +384,7 @@ de duckhunt, la carretera de carreterinas). así las apps comparten la mecánica
 
 - comentarios en español lowercase, código en inglés (igual que las apps)
 - node 22 (.nvmrc) + pnpm
+- pruebas con `node:test` donde las hay: `pnpm --filter @platform/<paquete> test`
 - pendiente (roadmap): billing/entitlements cuando exista pricing, scaffolder
   de apps nuevas
 
@@ -410,5 +468,5 @@ no asumas que el drag funciona en la app nativa.
 comerciales**, citando la autoría y compartiendo las obras derivadas bajo la misma
 licencia. © Juan Mier.
 
-`packages/runner-protocol` tiene su propia licencia,
-[PolyForm Noncommercial 1.0.0](./packages/runner-protocol/LICENSE).
+`packages/runner-protocol` y `packages/oauth-as` tienen su propia licencia,
+[PolyForm Noncommercial 1.0.0](./packages/runner-protocol/LICENSE) (el `LICENSE` de cada uno).
