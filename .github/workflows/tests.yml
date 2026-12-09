@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      PACKAGES: --filter @platform/runner-protocol
+      PACKAGES: --filter @platform/runner-protocol --filter @platform/oauth-as --filter @platform/auth
     steps:
       - name: Checkout
         uses: actions/checkout@v7
