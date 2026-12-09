@@ -73,15 +73,15 @@ test('dcr: solo clientes públicos, metadata válida y sin redirect_uris no hay 
   assert.equal((await h.app.request('/oauth/register', { method: 'POST', body: 'nope' })).status, 400);
 });
 
-test('dcr: tope por ip con retry-after; otra ip sigue registrando', async () => {
+test('dcr: tope por x-real-ip con retry-after; un x-forwarded-for falseado no abre otro', async () => {
   const h = createHarness({ perIpPerHour: 2 });
-  const from = (ip: string) => register(h, [LOOPBACK], { 'x-forwarded-for': `${ip}, 10.0.0.1` });
-  assert.equal((await from('203.0.113.5')).status, 201);
-  assert.equal((await from('203.0.113.5')).status, 201);
-  const limited = await from('203.0.113.5');
-  assert.equal(limited.status, 429);
+  const from = (ip: string, spoofed: string) => register(h, [LOOPBACK], { 'x-real-ip': ip, 'x-forwarded-for': `${spoofed}, 10.0.0.1` });
+  assert.equal((await from('203.0.113.5', '198.51.100.1')).status, 201);
+  assert.equal((await from('203.0.113.5', '198.51.100.2')).status, 201);
+  const limited = await from('203.0.113.5', '198.51.100.3');
+  assert.equal(limited.status, 429, 'el mismo x-real-ip comparte tope aunque cambie el x-forwarded-for');
   assert.ok(Number(limited.headers.get('retry-after')) > 0);
-  assert.equal((await from('203.0.113.6')).status, 201);
+  assert.equal((await from('203.0.113.6', '198.51.100.3')).status, 201);
 });
 
 test('safeRedirectTarget: la pantalla solo navega a destinos de la política', () => {

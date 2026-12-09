@@ -43,7 +43,7 @@ const CONNECTED_FLAG = '1';
 const LOCAL_IP_KEY = 'local';
 const MS_PER_S = 1000;
 const NO_SCOPES: ScopeOptions = { supported: [], default: '' };
-const HEADER = { cacheControl: 'Cache-Control', retryAfter: 'Retry-After', forwardedFor: 'x-forwarded-for', realIp: 'x-real-ip' } as const;
+const HEADER = { cacheControl: 'Cache-Control', retryAfter: 'Retry-After', realIp: 'x-real-ip' } as const;
 
 type Parsed<T> = { ok: true; value: T } | Failure;
 
@@ -132,8 +132,9 @@ async function readDecision(c: Context): Promise<DecisionBody | null> {
   return null;
 }
 
-const forwardedIp = <X extends Env>(c: Context<X>): string =>
-  c.req.header(HEADER.forwardedFor)?.split(',')[0]?.trim() || c.req.header(HEADER.realIp) || LOCAL_IP_KEY;
+// ip real tras nginx-proxy, que sobrescribe x-real-ip con $remote_addr. x-forwarded-for no: su primer
+// salto lo pone el cliente y cambiarlo daría un tope nuevo por petición.
+const proxiedIp = <X extends Env>(c: Context<X>): string => c.req.header(HEADER.realIp) || LOCAL_IP_KEY;
 
 function assertConfig<G, E extends Env, S extends Record<string, unknown>>(opts: OAuthAsOptions<G, E, S>, scopes: ScopeOptions): void {
   const paths = Object.values(opts.audiences);
@@ -157,7 +158,7 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
   const store = new OAuthStore<G, S>(opts.getDb, opts.tables, new Set(allAudiences));
   const consents = new PendingConsents();
   const limiter = new WindowLimiter(opts.registration.perIpPerHour);
-  const clientIp = opts.registration.clientIp ?? forwardedIp;
+  const clientIp = opts.registration.clientIp ?? proxiedIp;
   const baseOf = (c: Context<E>): string => opts.baseUrl(c).replace(TRAILING_SLASHES, '');
 
   // audiencia (entre `names`) cuyo recurso canónico es `resource`; null si ninguna.

@@ -93,7 +93,8 @@ export interface ConsentOptions<G, E extends Env> {
 export interface RegistrationOptions<E extends Env> {
   perIpPerHour: number;
   redirects: RedirectPolicy;
-  // ip del cliente para el tope; por defecto el primer salto de x-forwarded-for.
+  // ip del cliente para el tope; por defecto x-real-ip, que nginx-proxy sobrescribe con $remote_addr. un
+  // host sin un proxy delante que la sobrescriba DEBE pasarla (si no, el cliente elige su propio tope).
   clientIp?(c: Context<E>): string;
 }
 

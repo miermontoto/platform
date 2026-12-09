@@ -229,6 +229,10 @@ every('sweep oauth', HOUR_MS, oauth.sweep);
   `issueRunToken(subject, { runId, segment, audience, ttlMs })`, `revokeRun(runId)` y
   `revokeClient(userId, clientId)`.
 
+los topes por ip usan `x-real-ip`, que nginx-proxy sobrescribe con `$remote_addr` (nunca
+`x-forwarded-for`: su primer salto lo pone el cliente). una app sin un proxy delante que la
+sobrescriba debe pasar `registration.clientIp(c)` (p. ej. la ip del socket).
+
 las apps que no lo usan lo excluyen de su workspace (`!platform/packages/oauth-as`): así su
 lockfile congelado no ve sus dependencias.
 
