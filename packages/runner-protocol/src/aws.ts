@@ -122,6 +122,11 @@ export const AGENT_AWS_READ_DENIED_COMMANDS = [
   'ssm get-maintenance-window-task',
   'ssm get-maintenance-window-execution-task',
   'ssm describe-maintenance-window-tasks',
+  'ssm describe-maintenance-window-execution-task-invocations',
+  'ssm describe-automation-step-executions',
+  // glue get-workflow cubre get-workflow-run, -run-properties y -runs.
+  'glue get-workflow',
+  'glue batch-get-workflows',
   // la LaunchSpecification con su UserData.
   'ec2 describe-spot-instance-requests',
   'ec2 describe-spot-fleet-requests',
