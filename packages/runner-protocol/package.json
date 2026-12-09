@@ -1,0 +1,22 @@
+{
+  "name": "@platform/runner-protocol",
+  "version": "0.38.4",
+  "private": true,
+  "description": "cable del runner que comparten las plataformas y duckhunt-runner: spec v0 (agent-runner/0), capabilities, topes, forma del claim y el candado de los fixtures propios de platform",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "Juan Mier",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

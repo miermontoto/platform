@@ -23,6 +23,12 @@ packages/
               i18n + base.css (primitivas css móvil/táctil)
   mobile/     shell capacitor (config factory; spa empaquetada + api remota via
               VITE_API_BASE) + compact + system-bars + connectivity + deep-link
+  runner-protocol/
+              cable del runner (spec v0 agent-runner/0 + el legacy de duckhunt):
+              capabilities, topes, forma del claim y toolset_v1, sin deps. lo vendoriza
+              duckhunt-runner. fixtures/ = conjuntos propios de platform con su candado
+              (manifest.json + versions.json); los que genera duckhunt siguen en su shim
+              @duckhunt/runner-protocol. licencia propia (PolyForm Noncommercial 1.0.0)
 tooling/
   backup/     backup-sqlite.sh — copia segura + rotación recent/weekly (docker|local)
   db/         db-sqlite.sh — acceso sqlite en caliente (docker|local), salida json
@@ -60,6 +66,11 @@ packages:
 las apis bundlean los paquetes via tsup (`noExternal: [/^@platform\//]`); las webs
 via vite. actualizar la plataforma en una app = `git -C platform pull` + commit del
 nuevo sha del submodule.
+
+los paquetes del runner (`runner-*`) solo los usan las apps que hablan con duckhunt-runner:
+las demás los sacan de su workspace (`'!platform/packages/runner-*'` tras
+`'platform/packages/*'`) antes de subir el submodule, o su `pnpm install --frozen-lockfile`
+falla por un paquete que su lockfile no conoce.
 
 ## trazas y logs
 
@@ -397,3 +408,6 @@ no asumas que el drag funciona en la app nativa.
 4.0 International). puedes usar, adaptar y redistribuir el código con fines **no
 comerciales**, citando la autoría y compartiendo las obras derivadas bajo la misma
 licencia. © Juan Mier.
+
+`packages/runner-protocol` tiene su propia licencia,
+[PolyForm Noncommercial 1.0.0](./packages/runner-protocol/LICENSE).
