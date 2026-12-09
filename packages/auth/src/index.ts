@@ -1,4 +1,4 @@
-// barrel de @platform/auth: tabla canónica de sesiones + servicio de ciclo de vida
+// barrel de @platform/auth: tabla canónica de sesiones + servicio de ciclo de vida + caja de secretos
 export {
   defineSessionTable,
   defineSessionTableText,
@@ -15,3 +15,4 @@ export {
 } from './session-service.js';
 export { createOneTimeCodeStore, type OneTimeCodeStore } from './one-time-codes.js';
 export { toSessionInfos, type SessionInfo } from './session-info.js';
+export { createSecretBox, type SecretBox, type SecretKey } from './secret-box.js';
