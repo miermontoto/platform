@@ -10,7 +10,8 @@ su propio repo y consume este como **git submodule** en `platform/`, incluyendo
 packages/
   config/     tsconfig base + presets de vite (pwa + proxy dev + i18n paraglide)
   core-api/   hono base, gate de sesión, spa estática, bootstrap del servidor, .env,
-              ws-hub (pub/sub por usuario), telemetría http (span + access log)
+              ws-hub (pub/sub por usuario), telemetría http (span + access log),
+              tope de body en /api
   db/         factoría sqlite (wal + pragmas + unaccent + migraciones drizzle +
               spans por query y log de queries lentas)
   observability/
@@ -76,6 +77,24 @@ los paquetes del runner (`runner-*`) solo los usan las apps que hablan con duckh
 las demás los sacan de su workspace (`'!platform/packages/runner-*'` tras
 `'platform/packages/*'`) antes de subir el submodule, o su `pnpm install --frozen-lockfile`
 falla por un paquete que su lockfile no conoce.
+
+## tope de body en /api
+
+`createPlatformApp` pone un `bodyLimit` de 1 MiB a todo `/api/*`, tras el cors: ninguna ruta parsea
+(json, zod, multipart) más que eso. con content-length se decide por la cabecera; sin ella (chunked)
+el body se lee hasta el tope antes de la ruta. por encima, 413 `{ error }`.
+
+corre antes que las rutas y que el gate de sesión, así que no sube por ruta: un tope mayor ahí haría
+leer hasta él el body chunked de quien no se ha autenticado. la ruta que acepte más va en `exempt` y
+pone su propio `bodyLimit` en la ruta, que corre tras el gate (o tras su propio check de token). una
+pre-auth con un tope más estricto (webhooks) también va en `exempt`, para que el suyo corte antes.
+
+```ts
+const app = createPlatformApp<AppEnv>({ bodyLimit: { exempt: ['/api/import', '/api/media/*'] } });
+app.use('/api/*', sessionGate);
+app.post('/api/import', bodyLimit({ maxSize: IMPORT_MAX_BYTES }), importHandler);
+// el patrón vale para todos los métodos; maxBytes cambia el tope por defecto y bodyLimit: false lo quita
+```
 
 ## trazas y logs
 

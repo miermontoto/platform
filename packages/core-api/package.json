@@ -11,10 +11,10 @@
     "@platform/observability": "workspace:*"
   },
   "peerDependencies": {
-    "@hono/node-server": "^1.14.0",
+    "@hono/node-server": "^1.19.19",
     "@opentelemetry/api": "^1.9.0",
     "dotenv": "^16.4.0",
-    "hono": "^4.12.0"
+    "hono": "^4.12.16"
   },
   "devDependencies": {
     "@opentelemetry/api": "^1.9.1",

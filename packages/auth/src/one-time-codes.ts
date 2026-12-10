@@ -9,6 +9,8 @@ export interface OneTimeCodeStore<T> {
   issue: (payload: T) => string;
   /** canjea y CONSUME el código. null si no existe, ya se usó o caducó. */
   redeem: (code: string) => T | null;
+  /** el payload SIN consumir el código: autenticar con él antes de leer un body que aún puede rechazarse. */
+  peek: (code: string) => T | null;
 }
 
 export function createOneTimeCodeStore<T>({ ttlMs = 60_000 }: { ttlMs?: number } = {}): OneTimeCodeStore<T> {
@@ -32,6 +34,10 @@ export function createOneTimeCodeStore<T>({ ttlMs = 60_000 }: { ttlMs?: number }
       if (!entry) return null;
       codes.delete(code); // single use, también si caducó
       return entry.expiresAt < Date.now() ? null : entry.payload;
+    },
+    peek(code) {
+      const entry = codes.get(code);
+      return entry && entry.expiresAt >= Date.now() ? entry.payload : null;
     },
   };
 }
