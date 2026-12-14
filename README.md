@@ -259,8 +259,10 @@ every('sweep oauth', HOUR_MS, oauth.sweep);
   `issueRunToken` (el mcp de un run) salen sin `authorization_servers`, y el `resourceMetadataUrl` de su
   `createMcpEndpoint` apunta ahí.
 - **tokens** (`TokenIssuer`, lo que usan runner-host y mcp-server): `validate(raw, audience)`,
-  `issueRunToken(subject, { runId, segment, audience, ttlMs })`, `revokeRun(runId)` y
-  `revokeClient(userId, clientId)`.
+  `issueRunToken(subject, { runId, segment, audience, ttlMs })`, `revokeRun(runId)`,
+  `revokeClient(userId, clientId)` y `onConsent(listener)`: cada consent aprobado (usuario, cliente, audiencia) antes
+  de emitir su code, para revocar lo anterior de ese cliente sin tocar la cadena nueva (runner-host desvincula ahí su
+  máquina). un listener que lanza deja el consent sin code.
 
 topes por ip: `registration.perIpPerHour` en el dcr, 60/h en `GET /oauth/authorize`, que crea
 consents sin sesión, y 120/h en `POST /oauth/token` (`TOKEN_PER_IP_PER_HOUR`), antes de leer el cuerpo. la

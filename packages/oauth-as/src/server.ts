@@ -7,7 +7,8 @@
 // - nunca se redirige a una redirect_uri sin validar: los errores del authorize son json.
 // - la audiencia de un token sale del consent (code) y viaja por su cadena; /token no la cambia.
 // - la decisión exige sesión, csrf ligado a (consent, usuario), sec-fetch-site same-origin si llega, y
-//   json o form; con form responde 303 (pantalla sin js), con json { redirectTo }.
+//   json o form; con form responde 303 (pantalla sin js), con json { redirectTo }. una aprobada avisa a
+//   tokens.onConsent antes de emitir su code (runner-host desvincula ahí la máquina de ese cliente).
 // - va en la raíz, fuera del tope de /api de core-api: register, token y la decisión ponen el suyo
 //   (OAUTH_BODY_MAX_BYTES), tras el tope por ip de su ruta.
 import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
@@ -320,6 +321,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     // sin consumir: corregida la causa, la misma pantalla reintenta.
     if ('error' in decided) return c.json({ error: decided.error }, HTTP.forbidden);
     if (!consents.consume(body.request)) return resolved();
+    // antes del code: quien escucha (runner-host) revoca lo emitido antes a (usuario, cliente) sin tocar la cadena nueva.
+    store.consentApproved({ userId: user.id, clientId: req.client.clientId, audience: req.audience });
     const code = store.issueCode({
       userId: user.id,
       clientId: req.client.clientId,

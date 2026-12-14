@@ -39,6 +39,13 @@ export interface ValidatedToken<G> {
   expiresAt: number;
 }
 
+/** un consent aprobado: la cadena nueva de (usuario, cliente) en `audience` que abrirá su code. */
+export interface ApprovedConsent {
+  userId: number;
+  clientId: string;
+  audience: string;
+}
+
 /** las credenciales que leen y emiten los demás paquetes (runner-host, mcp-server). */
 export interface TokenIssuer<G> {
   // null si no existe, caducó o es de otra audiencia.
@@ -48,6 +55,9 @@ export interface TokenIssuer<G> {
   revokeRun(runId: number): number;
   // borra todo lo de un usuario en un cliente (codes, refresh, access y per-run); devuelve cuántas filas.
   revokeClient(userId: number, clientId: string): number;
+  // cada consent aprobado, antes de emitir su code: lo emitido antes a ese usuario en ese cliente se puede revocar sin
+  // tocar la cadena nueva. un listener que lanza deja el consent sin code (500). devuelve la baja.
+  onConsent(listener: (consent: ApprovedConsent) => void): () => void;
 }
 
 /** cuenta con sesión del host en este navegador; `label` la nombra en la pantalla (email, nombre). */
