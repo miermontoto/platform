@@ -136,6 +136,7 @@ test('longitudes que mienten: heif/avif (cajas, iloc, iinf) y cajas que no se ad
   const exifItem = iloc + 8 + 8 + 14;
   const meta = heif.indexOf('meta') - 4;
   const metaBox = heif.subarray(meta, meta + heif.readUInt32BE(meta));
+  const withIdat = heifImage({ brand: 'mif1', idat: true });
   const cases: [string, Buffer][] = [
     ['ftyp de 4 GiB', patched(heif, 0, (b) => b.writeUInt32BE(0xffff_ffff))],
     ['caja de 3 bytes', patched(heif, meta, (b) => b.writeUInt32BE(3))],
@@ -150,6 +151,11 @@ test('longitudes que mienten: heif/avif (cajas, iloc, iinf) y cajas que no se ad
     ['uuid con xmp a la antigua', heifImage({ extraTop: [box('uuid', Buffer.alloc(16), ascii('<x:xmpmeta/>'))] })],
     ['dos meta', Buffer.concat([heif, metaBox])],
     ['sin ftyp delante', Buffer.concat([box('free'), heif])],
+    ['sin pitm (no hay primario)', patched(heif, heif.indexOf('pitm'), (b) => b.write('free', 'latin1'))],
+    ['un cdsc que dice 5 items y trae 1', patched(heif, heif.indexOf('cdsc') + 6, (b) => b.writeUInt16BE(5))],
+    ['el primario sin entrada en iloc', patched(heif, iloc + 16, (b) => b.writeUInt16BE(9))],
+    ['el Exif sobre los bytes del primario (ponerlo a cero los rompería)', patched(heif, exifItem + 6, (b) => b.writeUInt32BE(heif.readUInt32BE(iloc + 16 + 6)))],
+    ['el Exif en un idat que no existe', patched(withIdat, withIdat.indexOf('idat'), (b) => b.write('free', 'latin1'))],
   ];
   cases.forEach(([what, bytes]) => {
     const out = outcome(bytes);

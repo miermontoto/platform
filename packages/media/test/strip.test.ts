@@ -9,11 +9,17 @@ import { crc32 } from 'node:zlib';
 import { IMAGE_MIME, prepareImage, type ImageMime } from '../src/index.js';
 import { exifOrientation, isExifApp1, JPEG_MARKER, jpegStructure, orientationApp1 } from '../src/jpeg.js';
 import {
+  ALPHA_URN,
+  auxC,
+  DEPTH_URN,
   gifImage,
+  gridData,
   HEIF_IMAGE_DATA,
   heifExifData,
+  heifFile,
   heifImage,
   heifXmpData,
+  ispe,
   JPEG_ADOBE_SEGMENT,
   JPEG_ICC_SEGMENT,
   JPEG_JFIF_SEGMENT,
@@ -199,6 +205,70 @@ heifCases.forEach(([name, mime, opts]) =>
     assert.deepEqual(prepare(out).bytes, out, 'la salida se recorre y limpiarla otra vez no cambia nada');
   }),
 );
+
+// datos reconocibles de cada item: lo que se va lleva el marcador; lo que se queda, no.
+const itemData = (name: string, drop: boolean): Buffer => Buffer.from(`${name}-${drop ? METADATA_MARKER : 'se-queda'}`, 'latin1');
+const zeroed = (out: Buffer, input: Buffer, data: Buffer): boolean => {
+  const at = input.indexOf(data);
+  return at > 0 && out.subarray(at, at + data.length).every((b) => b === 0);
+};
+const intact = (out: Buffer, input: Buffer, data: Buffer): boolean => input.indexOf(data) > 0 && out.indexOf(data) === input.indexOf(data);
+
+test('heif: se quedan el primario y su alfa; miniatura, profundidad, Exif y un item suelto quedan a cero en su sitio', () => {
+  const primary = itemData('primario', false);
+  const alpha = itemData('alfa', false);
+  const dropped = [itemData('miniatura-sin-recortar', true), itemData('profundidad', true), itemData('suelto', true)];
+  const input = heifFile({
+    primary: 1,
+    items: [
+      { id: 1, type: 'av01', data: primary, props: [ispe(640, 480)] },
+      { id: 2, type: 'av01', data: dropped[0]!, props: [ispe(160, 120)] },
+      { id: 3, type: 'av01', data: dropped[1]!, props: [ispe(320, 240), auxC(DEPTH_URN)] },
+      { id: 4, type: 'av01', data: alpha, props: [ispe(640, 480), auxC(ALPHA_URN)] },
+      { id: 5, type: 'Exif', data: heifExifData() },
+      { id: 6, type: 'av01', data: dropped[2]!, props: [ispe(64, 64)] },
+    ],
+    refs: [
+      { type: 'thmb', from: 2, to: [1] },
+      { type: 'auxl', from: 3, to: [1] },
+      { type: 'auxl', from: 4, to: [1] },
+      { type: 'cdsc', from: 5, to: [1] },
+    ],
+  });
+  const prepared = prepare(input);
+  const out = prepared.bytes;
+  assert.ok(hasMarker(input));
+  assert.equal(hasMarker(out), false);
+  assert.equal(out.length, input.length, 'ni un byte se mueve');
+  [...dropped, heifExifData()].forEach((d) => assert.ok(zeroed(out, input, d), d.toString('latin1')));
+  [primary, alpha].forEach((d) => assert.ok(intact(out, input, d), d.toString('latin1')));
+  assert.deepEqual([prepared.width, prepared.height], [640, 480]);
+  assert.deepEqual(prepare(out).bytes, out, 'los offsets siguen valiendo: la salida se recorre igual');
+});
+
+test('heif con rejilla: el grid (en idat) y sus teselas por dimg se quedan; la miniatura se va', () => {
+  const tiles = [1, 2, 3, 4].map((n) => itemData(`tesela-${n}`, false));
+  const thumbnail = itemData('miniatura', true);
+  const grid = gridData(2, 2, 1280, 960);
+  const input = heifFile({
+    brand: 'heic',
+    compatible: ['mif1', 'heic'],
+    primary: 10,
+    items: [
+      { id: 10, type: 'grid', data: grid, inIdat: true, props: [ispe(1280, 960)] },
+      ...tiles.map((data, i) => ({ id: 20 + i, type: 'hvc1', data, props: [ispe(640, 480)] })),
+      { id: 30, type: 'hvc1', data: thumbnail, props: [ispe(320, 240)] },
+    ],
+    refs: [
+      { type: 'dimg', from: 10, to: [20, 21, 22, 23] },
+      { type: 'thmb', from: 30, to: [10] },
+    ],
+  });
+  const out = prepare(input).bytes;
+  assert.ok(zeroed(out, input, thumbnail));
+  [grid, ...tiles].forEach((d) => assert.ok(intact(out, input, d)));
+  assert.equal(hasMarker(out), false);
+});
 
 test('cada salida es estable: limpiar lo limpio da los mismos bytes y el mismo sha256', () => {
   const inputs = [jpegImage(64, 48, { metadata: true, orientation: 8 }), pngImage(9, 9, { extra: pngMetadataChunks() }), webpExtended(5, 5), gifImage(4, 4), heifImage()];

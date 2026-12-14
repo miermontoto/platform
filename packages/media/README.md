@@ -36,9 +36,11 @@ lo que se quita y lo que se queda:
 - **webp**: fuera `EXIF`, `XMP ` y cualquier chunk desconocido, con el tamaño RIFF rehecho y los bits exif/xmp del VP8X
   apagados.
 - **gif**: fuera comentarios y extensiones de aplicación salvo la del bucle; lo de tras el trailer tampoco.
-- **heic, heif, avif**: los items `Exif`, `mime` (xmp) y `uri ` se ponen a cero en su sitio (sus offsets los fija
-  `iloc`: quitarlos movería todo); deben caer en un `mdat` o el `idat`. cajas de primer nivel fuera de ftyp, meta,
-  mdat, free y skip (las secuencias, con `moov`) se rechazan.
+- **heic, heif, avif**: se quedan el item primario (`pitm`), sus teselas (`dimg`) y su alfa (`auxl` con el urn de
+  alfa); los datos de cualquier otro item (Exif, xmp, la miniatura `thmb`, mapas de profundidad o de ganancia, mattes)
+  se ponen a cero en su sitio: sus offsets los fija `iloc` y quitarlos movería todo. sin primario, con un item que se
+  queda y no se localiza, uno fuera de un `mdat` o el `idat` o uno que se va y comparte bytes con uno que se queda:
+  `malformed`. cajas de primer nivel fuera de ftyp, meta, mdat, free y skip (las secuencias, con `moov`) se rechazan.
 
 non-goals: decodificar (los píxeles no se tocan; un jpeg puede llevar lo que quiera en sus datos de entropía), svg, las
 secuencias heif y el número de frames de una animación (lo acota maxBytes).
