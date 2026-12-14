@@ -2,7 +2,8 @@
 // EN SU SITIO. los metadatos son items del meta (Exif con el gps, mime = xmp, uri) cuyos bytes localiza iloc con
 // offsets absolutos: quitarlos movería todo lo de detrás. se ponen a cero sus extents (mismos tamaños, mismos offsets,
 // ni un byte de imagen tocado). fail closed: una caja de primer nivel fuera de TOP_LEVEL (moov de las secuencias, uuid
-// con xmp a la antigua), un iloc/iinf que no se recorre o un item de metadatos que no se sabe localizar se rechazan.
+// con xmp a la antigua), un iloc/iinf que no se recorre o un item de metadatos que no cae entero en un mdat o el idat
+// (ponerlo a cero rompería una caja) se rechazan.
 //
 // la medida es la caja que cubre todas las `ispe` (la rejilla, sus teselas, miniaturas y auxiliares), con ancho y alto
 // cruzados si un `irot` gira 90° o 270°.
@@ -116,7 +117,8 @@ const field = (bytes: Buffer, at: number, size: number): number =>
   size === 0 ? 0 : size === U32_BYTES ? bytes.readUInt32BE(at) : Number(bytes.readBigUInt64BE(at));
 
 // los tramos [inicio, fin) del fichero que ocupan los items de `ids`, según iloc (iso/iec 14496-12 §8.11.3).
-function metadataRanges(bytes: Buffer, mime: ImageMime, iloc: Box | undefined, idat: Box | undefined, ids: ReadonlySet<number>): [number, number][] {
+// cada tramo debe caer en los datos de un mdat (construcción 0) o del idat (1): ponerlo a cero nunca toca una caja.
+function metadataRanges(bytes: Buffer, mime: ImageMime, iloc: Box | undefined, holders: { mdats: readonly Box[]; idat: Box | undefined }, ids: ReadonlySet<number>): [number, number][] {
   if (!iloc || ids.size === 0) return [];
   const version = bytes[iloc.dataStart]!;
   if (version > ILOC_MAX_VERSION) throw malformed(mime, `iloc version ${version}`);
@@ -146,16 +148,16 @@ function metadataRanges(bytes: Buffer, mime: ImageMime, iloc: Box | undefined, i
     p += U16_BYTES;
     if (p + extentCount * extentBytes > iloc.end) throw malformed(mime, 'iloc extents run past its box');
     if (ids.has(id)) {
-      // dónde empiezan los offsets: el fichero o los datos del idat.
-      const origin = method === CONSTRUCTION.file ? 0 : method === CONSTRUCTION.idat && idat ? idat.dataStart : null;
-      const limit = method === CONSTRUCTION.file ? bytes.length : (idat?.end ?? 0);
-      if (origin === null) throw malformed(mime, `metadata item ${id} uses construction method ${method}`);
+      // los offsets cuentan desde el fichero (y caen en un mdat) o desde los datos del idat.
+      const regions = method === CONSTRUCTION.file ? holders.mdats : method === CONSTRUCTION.idat && holders.idat ? [holders.idat] : null;
+      if (!regions) throw malformed(mime, `metadata item ${id} uses construction method ${method}`);
+      const origin = method === CONSTRUCTION.idat ? holders.idat!.dataStart : 0;
       // longitud 0 = «hasta el final»: en un item de metadatos no se acepta.
       if (lengthSize === 0 && extentCount > 0) throw malformed(mime, `metadata item ${id} has no extent lengths`);
       Array.from({ length: extentCount }, (_, e) => p + e * extentBytes + indexSize).forEach((at) => {
         const from = origin + base + field(bytes, at, offsetSize);
         const to = from + field(bytes, at + offsetSize, lengthSize);
-        if (to <= from || to > limit) throw malformed(mime, `metadata item ${id} points outside its data`);
+        if (to <= from || !regions.some((r) => from >= r.dataStart && to <= r.end)) throw malformed(mime, `metadata item ${id} points outside its data`);
         ranges.push([from, to]);
       });
     }
@@ -176,7 +178,8 @@ export function parseIsoBmff(mime: ImageMime): (bytes: Buffer) => ParsedImage {
     const children = childrenOf(bytes, mime, meta, FULL_BOX_BYTES);
     const { width, height } = dimensions(bytes, mime, children);
     const ids = metadataItemIds(bytes, mime, single(children, BOX.iinf, mime));
-    const ranges = metadataRanges(bytes, mime, single(children, BOX.iloc, mime), single(children, BOX.idat, mime), ids);
+    const holders = { mdats: top.filter((b) => b.type === BOX.mdat), idat: single(children, BOX.idat, mime) };
+    const ranges = metadataRanges(bytes, mime, single(children, BOX.iloc, mime), holders, ids);
     return {
       width,
       height,
