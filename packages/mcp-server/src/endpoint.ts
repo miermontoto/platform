@@ -9,8 +9,9 @@
 //   desconocido, params sin forma, cuerpo ilegible.
 // - initialize responde la versión que pide el cliente si la entiende y la más nueva si no; una cabecera
 //   mcp-protocol-version desconocida fuera de initialize es un 400, como en el sdk.
-// - un lote (array) se despacha mensaje a mensaje; notificaciones y respuestas no contestan (202 sin cuerpo si no queda
-//   nada que responder).
+// - un mensaje por POST: un lote (array) es un 400 -32600 sin despachar nada. la spec 2025-06-18 quitó los lotes, los
+//   clientes que servimos (el proxy del daemon, el cliente http del cli) mandan uno por petición, y así el tope de
+//   llamadas cuenta mensajes y no peticiones. notificaciones y respuestas no contestan (202 sin cuerpo).
 
 import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -122,17 +123,14 @@ export function createMcpEndpoint<P, E extends Env = Env>(opts: McpEndpointOptio
     }
     const shape = jsonShapeError(body);
     if (shape !== null) return c.json(rpcError(null, JSONRPC_ERROR.invalidRequest, `Invalid Request: ${shape}`), HTTP.badRequest);
-    const messages = Array.isArray(body) ? body : [body];
-    if (messages.length === 0) return c.json(rpcError(null, JSONRPC_ERROR.invalidRequest, 'Invalid Request: lote vacío'), HTTP.badRequest);
+    if (Array.isArray(body)) return c.json(rpcError(null, JSONRPC_ERROR.invalidRequest, 'Invalid Request: batch not supported'), HTTP.badRequest);
     const version = c.req.header(MCP_PROTOCOL_VERSION_HEADER);
-    const initializing = messages.some((m) => isObject(m) && m.method === MCP_METHOD.initialize);
+    const initializing = isObject(body) && body.method === MCP_METHOD.initialize;
     if (version !== undefined && !initializing && !SUPPORTED.includes(version)) {
       return c.json(rpcError(null, JSONRPC_ERROR.invalidRequest, `Bad Request: versión del protocolo no soportada (${version})`), HTTP.badRequest);
     }
-    const principal = c.get('mcpPrincipal');
-    const replies = (await Promise.all(messages.map((msg) => answer(msg, principal)))).filter((r): r is object => r !== null);
-    if (replies.length === 0) return c.body(null, HTTP.accepted);
-    return c.json(Array.isArray(body) ? replies : replies[0]);
+    const reply = await answer(body, c.get('mcpPrincipal'));
+    return reply === null ? c.body(null, HTTP.accepted) : c.json(reply);
   });
   return { router: router as unknown as Hono<E> };
 }

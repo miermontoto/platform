@@ -125,17 +125,27 @@ test('tools/list y tools/call con allow por quien llama; todo fallo de una tool 
   assert.deepEqual(await (await post(rpc('tools/list', ['x'] as unknown as object))).json(), { jsonrpc: '2.0', id: 1, error: { code: JSONRPC_ERROR.invalidParams, message: 'Invalid params' } });
 });
 
-test('lotes: una respuesta por petición, en su orden, sin las notificaciones', async () => {
-  const post = server();
-  const res = (await (await post([rpc('ping', undefined, 1), { jsonrpc: '2.0', method: 'notifications/cancelled' }, rpc('tools/list', undefined, 2), { id: 3 }])).json()) as {
-    id: unknown;
-    result?: unknown;
-    error?: { code: number };
-  }[];
-  assert.deepEqual(res.map((r) => r.id), [1, 2, null]);
-  assert.equal(res[2]!.error!.code, JSONRPC_ERROR.invalidRequest);
-  assert.equal((await post([{ jsonrpc: '2.0', method: 'notifications/initialized' }])).status, 202);
-  assert.equal((await post([])).status, 400);
+test('lotes: un array es 400 -32600 sin despachar ningún mensaje; uno suelto sigue valiendo', async () => {
+  let calls = 0;
+  const spy = defineTool<Principal, object>({
+    name: 'spy',
+    description: '',
+    input: z.object({}),
+    inputSchema: { type: 'object' },
+    access: TOOL_ACCESS.read,
+    handler: () => ++calls,
+  });
+  const post = server({ tools: [spy] as McpTool<Principal>[] });
+  const call = (id: number) => rpc('tools/call', { name: 'spy', arguments: {} }, id);
+  for (const batch of [[call(1), call(2), call(3)], [{ jsonrpc: '2.0', method: 'notifications/initialized' }], []]) {
+    const res = await post(batch);
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { jsonrpc: '2.0', id: null, error: { code: JSONRPC_ERROR.invalidRequest, message: 'Invalid Request: batch not supported' } });
+  }
+  assert.equal(calls, 0);
+  const one = (await (await post(call(4))).json()) as { id: number; result: unknown };
+  assert.deepEqual([one.id, one.result], [4, { content: [{ type: 'text', text: '1' }] }]);
+  assert.equal(calls, 1);
 });
 
 test('cuerpo ilegible, demasiado hondo o con una versión de protocolo desconocida: 400 antes de despachar', async () => {
