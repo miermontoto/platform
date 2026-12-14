@@ -37,3 +37,13 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
   el barrido lo pasa a failed (`RUN_LOST_TO_FAILED_MS`).
 - lo de la app que no viaja (`host` del segmento) y los adjuntos que viajaron viven en memoria: tras un reinicio
   `onResult` recibe `host` undefined y la bajada de un adjunto de ese segmento es 404.
+
+## conformidad
+
+`runConformance` (`./testing`) pasa un daemon sintético por http contra la app (en proceso, servida en 127.0.0.1, o
+ya escuchando en `baseUrl`): discovery, dcr (un redirect `javascript:` es 400), la puerta, pending → paused,
+aislamiento entre usuarios, events y result idempotentes, el mcp con un token per-run, uno sin run, uno ajeno y uno de
+otra audiencia, el scope del run, adjuntos de otra máquina y el consent retirado. lo de la app (su consent, crear un
+run, confirmar una máquina) lo hace su `ConformanceDriver`. con `daemon: { dir, expect }` corre además un
+duckhunt-runner construido, con un entorno aislado y un `claude` falso; en las pruebas de este paquete, con
+`RH_DAEMON_DIST=<dir del paquete>`.

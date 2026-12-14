@@ -113,7 +113,7 @@ test('principal: solo un token per-run vigente de un run vivo; uno de cliente (s
     access: TOOL_ACCESS.read,
     handler: ({ principal }) => ((seen = principal), principal.run?.publicId ?? null),
   });
-  const h = harness({}, [whoami as McpTool<Principal>]);
+  const h = harness({}, { tools: [whoami as McpTool<Principal>] });
   const a = await machine(h, h.userA);
   const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
   const token = runToken(await claim(h, a));

@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { getCookie } from 'hono/cookie';
-import { createMcpEndpoint, type McpTool } from '@platform/mcp-server';
-import { createOAuthAs, defineOAuthTables } from '@platform/oauth-as';
+import { createMcpEndpoint, type McpAllow, type McpTool } from '@platform/mcp-server';
+import { createOAuthAs, defineOAuthTables, OAUTH_PATH } from '@platform/oauth-as';
 import { RUNNER_PROTOCOL_HEADER, RUNNER_PROTOCOL_V0, V0_BACKEND, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
 import {
   createRunnerHost,
@@ -47,7 +47,8 @@ export type Principal = RunPrincipal<Kind, X, Grant>;
 type Env = { Bindings: object };
 type Opts = RunnerHostOptions<Kind, X, Host, Grant, Env>;
 
-export const toolset = (platformTools: string[]): ToolsetV1 => ({ v: 1, shell: 'none', fsWrite: false, memory: false, web: false, vcsPush: false, fsRead: false, grants: [], platformTools });
+// readsFiles: sin `fsRead: false` (el daemon no necesita toolset.fs_read para obedecerlo).
+export const toolset = (platformTools: string[], readsFiles = false): ToolsetV1 => ({ v: 1, shell: 'none', fsWrite: false, memory: false, web: false, vcsPush: false, ...(readsFiles ? {} : { fsRead: false as const }), grants: [], platformTools });
 
 export const policy: HostPolicy<Kind, X, Host> = {
   machine: (m) => (m.confirmedAt ? MACHINE_STATE.ok : MACHINE_STATE.pending),
@@ -68,7 +69,15 @@ export interface Paired {
   bearer: string;
 }
 
-export function harness(over: Partial<Opts> = {}, appTools: McpTool<Principal>[] = []) {
+export interface HarnessExtra {
+  tools?: McpTool<Principal>[];
+  allow?: McpAllow<Principal>;
+  // el origen público; por defecto BASE (en loopback, el de la petición).
+  base?: (c: Context) => string;
+}
+
+export function harness(over: Partial<Opts> = {}, extra: HarnessExtra = {}) {
+  const base = extra.base ?? (() => BASE);
   const sqlite = memoryDb([users, ...Object.values(oauthTables), ...Object.values(rhTables)]);
   const db = drizzle(sqlite);
   const [userA, userB] = ['a@app.test', 'b@app.test'].map((email) => db.insert(users).values({ email }).returning({ id: users.id }).get().id) as [number, number];
@@ -76,7 +85,7 @@ export function harness(over: Partial<Opts> = {}, appTools: McpTool<Principal>[]
   const as = createOAuthAs<Grant, Env>({
     getDb: () => db,
     tables: oauthTables,
-    baseUrl: () => BASE,
+    baseUrl: base,
     audiences: { [AUDIENCE.runner]: RUNNER_HOST_MOUNT, [AUDIENCE.mcp]: MCP_PATH },
     authorizeAudiences: [AUDIENCE.runner, AUDIENCE.mcp],
     registration: { perIpPerHour: 1000, redirects: 'runner' },
@@ -98,17 +107,17 @@ export function harness(over: Partial<Opts> = {}, appTools: McpTool<Principal>[]
     prompts,
     minFeatures: MIN,
     maxMachinesPerUser: 2,
-    mcp: { serverName: 'app', audience: AUDIENCE.mcp, url: () => `${BASE}${MCP_PATH}`, scope: 'run' },
+    mcp: { serverName: 'app', audience: AUDIENCE.mcp, url: (c) => `${base(c)}${MCP_PATH}`, scope: 'run' },
     now: () => clock.t,
     ...over,
   });
   const mcp = createMcpEndpoint<Principal, Env>({
     name: 'app',
     version: '0.0.0',
-    tools: [...host.tools, ...appTools],
-    allow: () => true,
+    tools: [...host.tools, ...(extra.tools ?? [])],
+    allow: extra.allow ?? (() => true),
     authenticate: (c) => host.principal(c),
-    resourceMetadataUrl: () => `${BASE}/.well-known/oauth-protected-resource${MCP_PATH}`,
+    resourceMetadataUrl: (c) => `${base(c)}/.well-known/oauth-protected-resource${MCP_PATH}`,
     bodyLimitBytes: MCP_BODY_LIMIT,
     rateLimit: { ...MCP_RATE, key: (p) => String(p.userId) },
   });
@@ -122,6 +131,14 @@ export function harness(over: Partial<Opts> = {}, appTools: McpTool<Principal>[]
   const request = (path: string, init: RequestInit = {}) => Promise.resolve(app.request(`${BASE}${path}`, init));
   const form = (body: Record<string, string>) => ({ method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString() });
   const json = (body: unknown, headers: Record<string, string> = {}) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+  /** el consent de `userId` para una url de /authorize (la pantalla de la app devuelve su vista en json): la url de vuelta. */
+  async function approve(userId: number, authorizeUrl: string): Promise<string> {
+    const cookie = { cookie: `${SESSION_COOKIE}=${userId}` };
+    const view = (await (await app.request(authorizeUrl, { headers: cookie })).json()) as { detail: { request: string; csrf: string } };
+    const decided = await app.request(new URL(OAUTH_PATH.decision, authorizeUrl).href, json({ request: view.detail.request, action: 'approve', csrf: view.detail.csrf }, { ...cookie, 'sec-fetch-site': 'same-origin' }));
+    return ((await decided.json()) as { redirectTo: string }).redirectTo;
+  }
 
   /** el baile del daemon contra oauth-as: dcr, authorize con sesión, consent, code → bearer de la audiencia `resource`. */
   async function pair(userId: number, resource = `${BASE}${RUNNER_HOST_MOUNT}`, clientId?: string): Promise<Paired> {
@@ -138,10 +155,7 @@ export function harness(over: Partial<Opts> = {}, appTools: McpTool<Principal>[]
       state: 'st',
       resource,
     });
-    const cookie = { cookie: `${SESSION_COOKIE}=${userId}` };
-    const view = (await (await request(`/oauth/authorize?${q}`, { headers: cookie })).json()) as { detail: { request: string; csrf: string } };
-    const decided = await request('/oauth/authorize/decision', json({ request: view.detail.request, action: 'approve', csrf: view.detail.csrf }, { ...cookie, 'sec-fetch-site': 'same-origin' }));
-    const code = new URL(((await decided.json()) as { redirectTo: string }).redirectTo).searchParams.get('code') ?? '';
+    const code = new URL(await approve(userId, `${BASE}${OAUTH_PATH.authorize}?${q}`)).searchParams.get('code') ?? '';
     const res = await request('/oauth/token', form({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: LOOPBACK, client_id: id, resource }));
     assert.equal(res.status, 200);
     return { clientId: id, bearer: ((await res.json()) as { access_token: string }).access_token };
@@ -161,7 +175,7 @@ export function harness(over: Partial<Opts> = {}, appTools: McpTool<Principal>[]
     return { status: res.status, body: res.status === 200 ? ((await res.json()) as { result?: { isError?: boolean; content: { text: string }[]; tools?: { name: string }[] }; error?: { code: number } }) : null };
   };
 
-  return { app, host, as, db, clock, userA, userB, pair, v0, rpc, request };
+  return { app, host, as, db, clock, userA, userB, approve, pair, v0, rpc, request };
 }
 
 export type Harness = ReturnType<typeof harness>;
