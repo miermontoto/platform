@@ -1,0 +1,22 @@
+{
+  "name": "@platform/media",
+  "version": "0.1.0",
+  "private": true,
+  "description": "imágenes subidas listas para guardar: tipo por los bytes, metadatos fuera sin pérdida (exif, gps, xmp, textos), tope de dimensiones contra bombas y un almacén de blobs por contenido",
+  "license": "CC-BY-NC-SA-4.0",
+  "author": "Juan Mier",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@platform/config": "workspace:*",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
