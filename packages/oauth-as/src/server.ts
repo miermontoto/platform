@@ -49,6 +49,7 @@ const LOCAL_IP_KEY = 'local';
 const MS_PER_S = 1000;
 const NO_SCOPES: ScopeOptions = { supported: [], default: '' };
 const HEADER = { cacheControl: 'Cache-Control', retryAfter: 'Retry-After', realIp: 'x-real-ip' } as const;
+const BEARER_METHOD_HEADER = 'header';
 
 type Parsed<T> = { ok: true; value: T } | Failure;
 
@@ -376,18 +377,20 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     });
   });
 
-  // rfc 9728, una por audiencia pedible: las que solo acuña issueRunToken no anuncian este servidor.
-  authorizeAudiences.forEach((name) =>
-    wellKnown.get(`${WELL_KNOWN_PATH.protectedResource}${audiences[name]}`, (c) => {
+  // rfc 9728, una por audiencia. las que solo acuña issueRunToken (el mcp de un run) no anuncian este servidor, que no
+  // las da por /authorize, pero el 401 de su recurso (createMcpEndpoint) necesita a qué apuntar.
+  Object.entries(audiences).forEach(([name, path]) => {
+    const requestable = authorizeAudiences.includes(name);
+    wellKnown.get(`${WELL_KNOWN_PATH.protectedResource}${path}`, (c) => {
       const base = baseOf(c);
       return c.json({
-        resource: `${base}${audiences[name]}`,
-        authorization_servers: [base],
-        bearer_methods_supported: ['header'],
-        ...(scopes.supported.length ? { scopes_supported: scopes.supported } : {}),
+        resource: `${base}${path}`,
+        ...(requestable ? { authorization_servers: [base] } : {}),
+        bearer_methods_supported: [BEARER_METHOD_HEADER],
+        ...(requestable && scopes.supported.length ? { scopes_supported: scopes.supported } : {}),
       });
-    }),
-  );
+    });
+  });
 
   return {
     router,

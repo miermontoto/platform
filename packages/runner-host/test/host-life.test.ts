@@ -123,7 +123,10 @@ test('principal: solo un token per-run vigente de un run vivo; uno de cliente (s
   const person = await h.pair(h.userA, `${BASE}/mcp`);
   const denied = await h.request('/mcp', { method: 'POST', headers: { authorization: `Bearer ${person.bearer}`, 'content-type': 'application/json' }, body: '{}' });
   assert.equal(denied.status, 401);
-  assert.match(denied.headers.get('www-authenticate') ?? '', /resource_metadata=/);
+  const metadata = (denied.headers.get('www-authenticate') ?? '').match(/resource_metadata="([^"]+)"/)?.[1] ?? '';
+  const prm = await h.request(new URL(metadata).pathname);
+  assert.equal(prm.status, 200, 'oauth-as publica la metadata del mcp aunque solo se acuñe por run');
+  assert.equal(((await prm.json()) as { resource: string }).resource, `${BASE}/mcp`);
   assert.equal((await h.rpc(a.bearer, 'tools/list')).status, 401, 'el bearer del daemon no es del mcp');
   h.host.runs.cancel(h.userA, run.id);
   assert.equal((await h.rpc(token, 'tools/list')).status, 401, 'cancelado: revocado');

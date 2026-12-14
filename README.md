@@ -255,6 +255,9 @@ every('sweep oauth', HOUR_MS, oauth.sweep);
   `GET /oauth/authorize/requests/:id` y decide con `POST /oauth/authorize/decision`
   (`{ request, action, csrf, choice? }` en json → `{ redirectTo }`, o form → 303). el csrf es de
   (consent, usuario): solo vale en la sesión que leyó el detalle; un `sec-fetch-site` ajeno da 403.
+- **metadata rfc 9728**: una por audiencia en `/.well-known/oauth-protected-resource<path>`; las que solo acuña
+  `issueRunToken` (el mcp de un run) salen sin `authorization_servers`, y el `resourceMetadataUrl` de su
+  `createMcpEndpoint` apunta ahí.
 - **tokens** (`TokenIssuer`, lo que usan runner-host y mcp-server): `validate(raw, audience)`,
   `issueRunToken(subject, { runId, segment, audience, ttlMs })`, `revokeRun(runId)` y
   `revokeClient(userId, clientId)`.
