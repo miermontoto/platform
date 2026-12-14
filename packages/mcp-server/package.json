@@ -1,0 +1,27 @@
+{
+  "name": "@platform/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "endpoint mcp sin estado de una app: tools con scope y un allow del host en cada list y cada call, errores como isError y bloques de contenido (texto, json, imagen)",
+  "license": "CC-BY-NC-SA-4.0",
+  "author": "Juan Mier",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test \"test/**/*.test.ts\""
+  },
+  "peerDependencies": {
+    "hono": "^4.12.0"
+  },
+  "devDependencies": {
+    "@platform/config": "workspace:*",
+    "@types/node": "^22.0.0",
+    "hono": "^4.12.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "zod": "^3.25.76"
+  }
+}

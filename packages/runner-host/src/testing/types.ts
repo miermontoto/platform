@@ -1,0 +1,84 @@
+// el host falso (./testing): el kit en memoria, sin http, sin oauth y sin db, para que una app escriba contra él sus
+// tools mcp, sus prompts y su pantalla de vinculación antes de que exista createRunnerHost (P4b). usa la misma
+// política, los mismos prompts y el mismo composeRunV0 que el host de verdad: lo que responde un claim es el cable.
+// límites (lo que NO hace):
+// - ni router v0 ni endpoint mcp: el daemon se conduce con FakeDaemon y las tools se llaman con principal().
+// - ni oauth ni tokens de verdad: pair() da la máquina ya autenticada y el token per-run es un id opaco en memoria.
+// - ni db: las filas son objetos con la forma de rh_* (con `defaults` para las columnas de la app); nada persiste.
+// - pending (sin confirmar) viaja como paused: el estado del cable lo decide P4b.
+// - ni sweeper (ni lost, ni caducidad en cola), ni adjuntos por GET, ni retención: sweep() solo cierra preguntas y
+//   runs caducados por expiresAt.
+// - una sola cola por usuario sin accepts (MACHINE_ACCEPTS_ALL) ni afinidad salvo la sesión: viaja si el segmento
+//   anterior fue en la misma máquina.
+
+import type { ClaimResponseV0, EventsRequestV0, EventsResponseV0, LeaseRequestV0, LeaseResponseV0, ResultRequestV0, ResultResponseV0, UnpairResponseV0 } from '@platform/runner-protocol';
+import type { EventRow, MessageRow, SegmentRow } from '../tables.js';
+import type {
+  AttachmentStore,
+  EventSink,
+  HostExt,
+  HostPolicy,
+  Machine,
+  MachinesApi,
+  NoExt,
+  Notifier,
+  PromptComposer,
+  QuestionsApi,
+  RunHooks,
+  RunnerHostSweep,
+  RunPrincipal,
+  RunsApi,
+} from '../types.js';
+
+export interface FakeHostOptions<K extends string, X extends HostExt, H> {
+  policy: HostPolicy<K, X, H>;
+  prompts: PromptComposer<K, X, H>;
+  hooks?: RunHooks<K, X, H>;
+  events?: EventSink<K, X>;
+  notifier?: Notifier<K, X>;
+  attachments?: AttachmentStore<K, X>;
+  minFeatures: readonly string[];
+  maxMachinesPerUser: number;
+  mcp?: { serverName: string; url: string };
+  // las columnas de la app en una fila nueva (las de `extend`).
+  defaults?: { run?: () => X['run']; runner?: () => X['runner'] };
+  // reloj (ms); por defecto Date.now.
+  now?: () => number;
+}
+
+/** lo que un daemon anuncia al vincularse y en cada claim. */
+export interface FakeAnnounce {
+  label?: string;
+  machineId?: string;
+  version?: string;
+  slots?: number;
+  features?: string[];
+  backend?: { id: string; version?: string; info?: { auth_method?: string; api_provider?: string } };
+}
+
+/** un daemon vinculado: lo que haría por http, llamado directo. runId = el id público del cable. */
+export interface FakeDaemon<X extends HostExt = NoExt> {
+  readonly machine: Machine<X>;
+  claim(announce?: FakeAnnounce): Promise<ClaimResponseV0>;
+  lease(runId: string, body: LeaseRequestV0): LeaseResponseV0;
+  events(runId: string, body: EventsRequestV0): EventsResponseV0;
+  result(runId: string, body: ResultRequestV0): Promise<ResultResponseV0>;
+  unpair(): UnpairResponseV0;
+}
+
+export interface FakeHost<K extends string = string, X extends HostExt = NoExt> {
+  runs: RunsApi<K, X>;
+  machines: MachinesApi<X>;
+  questions: QuestionsApi;
+  // un daemon nuevo de `userId` ya autorizado (la fila nace pending); lanza machine_limit pasado maxMachinesPerUser.
+  pair(userId: number, announce?: FakeAnnounce): FakeDaemon<X>;
+  // el principal del token per-run de un claim (null = desconocido o revocado).
+  principal(token: string): RunPrincipal<K, X, null> | null;
+  // el feed, los segmentos y el hilo de un run.
+  feed(runId: number): EventRow[];
+  segments(runId: number): SegmentRow[];
+  messages(runId: number): MessageRow[];
+  sweep(nowMs?: number): RunnerHostSweep;
+}
+
+export type CreateFakeHost = <K extends string, X extends HostExt = NoExt, H = never>(opts: FakeHostOptions<K, X, H>) => FakeHost<K, X>;

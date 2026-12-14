@@ -1,0 +1,36 @@
+{
+  "name": "@platform/runner-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "host del cable agent-runner/0 de una app: tablas rh_*, política neutra (HostPolicy), el run v0 compuesto de un RunSpec y un host falso en memoria para desarrollar contra él",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "Juan Mier",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@platform/mcp-server": "workspace:*",
+    "@platform/oauth-as": "workspace:*",
+    "@platform/runner-protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "^0.45.2",
+    "hono": "^4.12.0"
+  },
+  "devDependencies": {
+    "@platform/config": "workspace:*",
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/node": "^22.0.0",
+    "better-sqlite3": "^11.8.0",
+    "drizzle-orm": "^0.45.2",
+    "hono": "^4.12.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
