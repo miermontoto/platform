@@ -2,7 +2,7 @@
   "name": "@platform/runner-host",
   "version": "0.1.0",
   "private": true,
-  "description": "host del cable agent-runner/0 de una app: tablas rh_*, política neutra (HostPolicy), el run v0 compuesto de un RunSpec y un host falso en memoria para desarrollar contra él",
+  "description": "host del cable agent-runner/0 de una app: tablas rh_*, política neutra (HostPolicy), el run v0 compuesto de un RunSpec, createRunnerHost (router v0, barrido, principal mcp) y un host falso en memoria para desarrollar contra él",
   "license": "PolyForm-Noncommercial-1.0.0",
   "author": "Juan Mier",
   "type": "module",
@@ -21,7 +21,8 @@
   },
   "peerDependencies": {
     "drizzle-orm": "^0.45.2",
-    "hono": "^4.12.0"
+    "hono": "^4.12.0",
+    "zod": "^3.25.0 || ^4.0.0"
   },
   "devDependencies": {
     "@platform/config": "workspace:*",

@@ -5,12 +5,14 @@
 //   permite no se lista, y llamarla es «desconocida», igual que una que no existe (no se revela el catálogo).
 // - todo fallo es un resultado isError (status 200): desconocida, entrada inválida, el handler lanza.
 // - un dato viaja como json con sangría en un bloque de texto; un RawContent, tal cual.
+// - el texto de un handler que lanza lo decide errorText (por defecto el message del Error).
 
 import { MCP_INPUT_ISSUES_MAX, MCP_INVALID_ARGUMENTS, MCP_JSON_INDENT, TOOL_ACCESS } from './constants.js';
 import { isRawContent, resultOfRaw, toolError } from './content.js';
 import type { McpInputIssue, McpTool, McpToolDescriptor, McpToolResult, ToolRegistry, ToolRegistryOptions } from './types.js';
 
 const scopeOf = <P>(tool: McpTool<P>): string => tool.scope ?? tool.access;
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** una línea por problema (`ruta: mensaje`), los MCP_INPUT_ISSUES_MAX primeros y cuántos quedan. */
 export function inputIssuesText(issues: ReadonlyArray<McpInputIssue>): string {
@@ -35,6 +37,7 @@ export function createToolRegistry<P>(opts: ToolRegistryOptions<P>): ToolRegistr
     ]),
   );
   const visible = (principal: P, tool: McpTool<P> | undefined): tool is McpTool<P> => !!tool && opts.allow(principal, scopeOf(tool), tool.name);
+  const errorText = opts.errorText ?? messageOf;
 
   return {
     list: (principal) => opts.tools.filter((t) => visible(principal, t)).map((t) => descriptors.get(t.name)!),
@@ -47,7 +50,7 @@ export function createToolRegistry<P>(opts: ToolRegistryOptions<P>): ToolRegistr
         const out = await tool.handler({ principal, input: parsed.data, name });
         return isRawContent(out) ? resultOfRaw(out) : ({ content: [{ type: 'text', text: JSON.stringify(out ?? null, null, MCP_JSON_INDENT) }] } satisfies McpToolResult);
       } catch (err) {
-        return resultOfRaw(toolError(err instanceof Error ? err.message : String(err)));
+        return resultOfRaw(toolError(errorText(err)));
       }
     },
   };

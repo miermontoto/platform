@@ -26,10 +26,12 @@ packages/
   runner-host/
               host del cable agent-runner/0 de una app (el kit de duckhunt): tablas rh_*,
               política neutra (HostPolicy), prompts por segmento, hooks, el run v0
-              compuesto (composeRunV0) y un host falso en memoria (./testing).
+              compuesto (composeRunV0), createRunnerHost (router v0, barrido, principal
+              mcp, tools de preguntas) y un host falso en memoria (./testing).
               licencia propia (polyform-nc)
-  mcp-server/ endpoint mcp sin estado de una app: tools con scope y un allow del host
-              en cada list y cada call, errores como isError, bloques de contenido
+  mcp-server/ endpoint mcp sin estado de una app: json-rpc sobre POST con 401 rfc 9728,
+              topes de llamadas y de bytes, tools con scope y un allow del host en cada
+              list y cada call, errores como isError, bloques de contenido
   media/      imágenes subidas listas para guardar (prepareImage: tipo por la firma, metadatos y
               gps fuera sin pérdida, tope contra bombas, sha256) + almacén de blobs por contenido
   ui/         componentes svelte compartidos (SettingsTabs, SessionsPanel,

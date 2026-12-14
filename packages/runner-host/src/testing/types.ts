@@ -1,11 +1,14 @@
 // el host falso (./testing): el kit en memoria, sin http, sin oauth y sin db, para que una app escriba contra él sus
-// tools mcp, sus prompts y su pantalla de vinculación antes de que exista createRunnerHost (P4b). usa la misma
+// tools mcp, sus prompts y su pantalla de vinculación sin http ni db (createRunnerHost es el de verdad). usa la misma
 // política, los mismos prompts y el mismo composeRunV0 que el host de verdad: lo que responde un claim es el cable.
 // límites (lo que NO hace):
 // - ni router v0 ni endpoint mcp: el daemon se conduce con FakeDaemon y las tools se llaman con principal().
 // - ni oauth ni tokens de verdad: pair() da la máquina ya autenticada y el token per-run es un id opaco en memoria.
 // - ni db: las filas son objetos con la forma de rh_* (con `defaults` para las columnas de la app); nada persiste.
-// - pending (sin confirmar) viaja como paused: el estado del cable lo decide P4b.
+// - pending (sin confirmar) viaja como paused, como en createRunnerHost.
+// - un segmento con features sin anunciar lanza missing_features (createRunnerHost lo devuelve a la cola con ellas en
+//   requires y loguea): así la prueba de la app lo ve.
+// - events de un segmento superado responde accepted 0 (createRunnerHost: 409 segment_superseded o run_closed).
 // - ni sweeper de latidos (lost, failed) ni retención: sweep() solo caduca runs en cola y preguntas.
 // - la fila de la máquina nace al vincular (pair), no en su primer claim; un claim reemplaza su anuncio.
 // - onRunFailed que devuelve algo re-encola el run aquí (la app no puede tocar estas filas) con su nota de blocker.
