@@ -30,6 +30,8 @@ packages/
               licencia propia (polyform-nc)
   mcp-server/ endpoint mcp sin estado de una app: tools con scope y un allow del host
               en cada list y cada call, errores como isError, bloques de contenido
+  media/      imágenes subidas listas para guardar (prepareImage: tipo por la firma, metadatos y
+              gps fuera sin pérdida, tope contra bombas, sha256) + almacén de blobs por contenido
   ui/         componentes svelte compartidos (SettingsTabs, SessionsPanel,
               DocPage + PrivacyPolicy + Support, LanguageSwitcher) + http +
               i18n + base.css (primitivas css móvil/táctil)
