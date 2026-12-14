@@ -185,3 +185,76 @@ test('bashPrefixLaunches: shells, envoltorios, intérpretes con versión y lanza
     assert.equal(bashPrefixLaunches(tokens), true, tokens.join(' ')),
   );
 });
+
+// R1b: lo que faltaba en la tabla de lanzadores (contenedores y pods, gestores de versiones o entornos, corepack y los
+// runners al estilo de npx) y una asignación de entorno delante de la orden. es lo que veta también un permiso de chat
+// con comodín (`Bash(<orden> <subcomando>:*)`) en el server.
+test('bashPrefixLaunches (R1b): contenedores, pods, gestores de entornos, corepack y entorno delante', () => {
+  [
+    ['docker', 'exec'],
+    ['docker', 'run'],
+    ['docker', 'compose', 'exec'],
+    ['docker', 'compose', 'run'],
+    ['docker', 'container', 'run'],
+    ['docker', '--context', 'prod', 'exec'],
+    ['docker-compose', 'exec'],
+    ['docker-compose', 'run'],
+    ['podman', 'exec'],
+    ['podman', 'run'],
+    ['kubectl', 'exec'],
+    ['kubectl', '-n', 'prod', 'exec'],
+    ['kubectl', 'run'],
+    ['kubectl', 'debug'],
+    ['kubectl', 'attach'],
+    ['mise', 'exec'],
+    ['mise', 'x'],
+    ['asdf', 'exec'],
+    ['volta', 'run'],
+    ['fnm', 'exec'],
+    ['nvm', 'exec'],
+    ['nvm', 'run'],
+    ['hatch', 'run'],
+    ['pdm', 'run'],
+    ['rye', 'run'],
+    ['conda', 'run'],
+    ['pixi', 'run'],
+    ['pixi', 'exec'],
+    ['nix', 'run'],
+    ['nix', 'shell'],
+    ['nix', 'develop'],
+    ['nix-shell', '--run'],
+    ['corepack', 'pnpm'],
+    ['/usr/local/bin/corepack', 'yarn'],
+    ['pkgx', 'node'],
+    ['npx', 'vitest'],
+    ['bunx', 'x'],
+    ['NODE_OPTIONS=--require=./x.js', 'pnpm'],
+    ['FOO=1', 'git', 'push'],
+    ['LD_PRELOAD=/tmp/x.so', 'make'],
+    ['A=1', 'B=2', 'git'],
+  ].forEach((tokens) => assert.equal(bashPrefixLaunches(tokens), true, tokens.join(' ')));
+  [
+    ['docker', 'ps'],
+    ['docker', 'compose', 'up'],
+    ['docker', 'logs'],
+    ['docker-compose', 'up'],
+    ['kubectl', 'get'],
+    ['kubectl', 'logs'],
+    ['mise', 'run'],
+    ['mise', 'install'],
+    ['make', 'FOO=1'],
+    ['git', 'config', 'user.name=x'],
+  ].forEach((tokens) => assert.equal(bashPrefixLaunches(tokens), false, tokens.join(' ')));
+});
+
+test('un runner con uno de esos lanzadores o con entorno delante: exacta, y su prefijo de antes no se ofrece', () => {
+  [
+    'pnpm test docker run -- x',
+    'pnpm test kubectl exec -- x',
+    'npm test corepack -- x',
+    'pnpm --filter api test mise x -- y',
+    'NODE_OPTIONS=--inspect pnpm test -- x',
+    'FOO=1 pytest -- -k x',
+  ].forEach((command) => assert.equal(offered(command), exact(command), command));
+  ['Bash(pnpm test docker run:*)', 'Bash(npm test corepack:*)', 'Bash(FOO=1 pytest:*)'].forEach((rule) => assert.equal(approvalOffered(rule), false, rule));
+});
