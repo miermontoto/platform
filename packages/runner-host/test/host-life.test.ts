@@ -135,6 +135,9 @@ test('apis: crear con columnas propias, listar, cancelar, máquinas por usuario'
   const one = h.host.runs.create({ userId: h.userA, kind: 'meal', ext: { subjectId: 3 }, requires: ['x', 'x'] });
   h.host.runs.create({ userId: h.userB, kind: 'ping' });
   assert.deepEqual([one.subjectId, one.requires, one.status, one.segment], [3, ['x'], RUN_STATUS.queued, null]);
+  // el id público no es nullable en lo que lee la app (lo comprueba tsc), aunque la columna lo sea.
+  const publicId: string = one.publicId;
+  assert.match(publicId, /^r_[0-9a-f]{24}$/);
   assert.deepEqual(h.host.runs.list(h.userA).map((r) => r.id), [one.id]);
   assert.deepEqual(h.host.runs.list(h.userA, { kind: ['ping'] }), []);
   assert.equal(h.host.runs.get(h.userB, one.id), null);

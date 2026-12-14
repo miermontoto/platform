@@ -280,7 +280,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
         );
         const spec: RunSpec<H> = {
           ...policy,
-          ids: { run: run.publicId! },
+          ids: { run: run.publicId },
           segment,
           ...selectSegmentPrompts(prompts, { input, session }),
           ...(session ? { session: { backend: m.backend || V0_BACKEND.claudeCode, handle: run.sessionId! } } : {}),
@@ -433,7 +433,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
       return { ok: true, runnerId: null, canceled: [] };
     }
     const out = unpairMachine(m);
-    return { ok: true, runnerId: String(m.id), canceled: out.canceled.map((r) => r.publicId!) };
+    return { ok: true, runnerId: String(m.id), canceled: out.canceled.map((r) => r.publicId) };
   }
 
   async function attachment(caller: V0Caller<G>, publicId: string, n: number) {

@@ -187,7 +187,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
           const token = `fake_${randomBytes(FAKE_TOKEN_BYTES).toString('hex')}`;
           const spec: RunSpec<H> = {
             ...policy,
-            ids: { run: run.publicId! },
+            ids: { run: run.publicId },
             segment,
             ...selectSegmentPrompts(prompts, { input: run.inputText !== null, session }),
             ...(session ? { session: { backend: V0_BACKEND.claudeCode, handle: run.sessionId! } } : {}),
@@ -281,7 +281,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
 
       unpair() {
         const { canceled } = api.machines.unpair(userId, id) ?? fail(RUNNER_HOST_ERROR.runNotFound, 'máquina desvinculada');
-        return { ok: true, runnerId: String(id), canceled: canceled.map((runId) => runs.find((r) => r.id === runId)!.publicId!) };
+        return { ok: true, runnerId: String(id), canceled: canceled.map((runId) => runs.find((r) => r.id === runId)!.publicId) };
       },
     };
   }

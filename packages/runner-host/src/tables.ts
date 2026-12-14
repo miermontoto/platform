@@ -353,8 +353,9 @@ export function defineRunnerHostTables<X extends RhExtend = {}>(opts: RunnerHost
 export type RunnerHostTables<X extends RhExtend = {}> = ReturnType<typeof defineRunnerHostTables<X>>;
 
 type CoreTables = RunnerHostTables;
-/** filas del núcleo (sin las columnas de la app). */
-export type RunRow = CoreTables['runs']['$inferSelect'];
+/** filas del núcleo (sin las columnas de la app). public_id es nullable en la tabla (la de duckhunt), pero todo insert
+ *  del kit lo pone: el run que leen la app y el kit lo lleva siempre. */
+export type RunRow = Omit<CoreTables['runs']['$inferSelect'], 'publicId'> & { publicId: string };
 export type MachineRow = CoreTables['runners']['$inferSelect'];
 export type QuestionRow = CoreTables['questions']['$inferSelect'];
 export type SegmentRow = CoreTables['segments']['$inferSelect'];

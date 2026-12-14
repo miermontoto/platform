@@ -20,7 +20,7 @@ function driverOf(h: Harness): ConformanceDriver {
   const machineOf = (user: ConformanceUser, clientId: string) => h.host.machines.list(users[user]).find((m) => m.clientId === clientId);
   return {
     approve: (user, url) => h.approve(users[user], url),
-    createRun: (user, o) => h.host.runs.create({ userId: users[user], kind: o?.attachment ? 'meal' : 'ping', ...(o?.requires ? { requires: [...o.requires] } : {}) }).publicId!,
+    createRun: (user, o) => h.host.runs.create({ userId: users[user], kind: o?.attachment ? 'meal' : 'ping', ...(o?.requires ? { requires: [...o.requires] } : {}) }).publicId,
     confirmMachine: (user, clientId) => {
       const m = machineOf(user, clientId);
       return m !== undefined && h.host.machines.confirm(users[user], m.id) !== null;
