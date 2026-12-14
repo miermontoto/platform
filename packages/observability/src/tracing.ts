@@ -7,13 +7,24 @@ import {
   trace,
   type Span,
   type SpanOptions,
+  type Tracer,
 } from '@opentelemetry/api';
 
 /** nombre del tracer de la plataforma (instrumentation scope en el backend). */
 export const TRACER_NAME = '@platform/observability';
 
-// proxy del api: delega en el provider real en cuanto initTelemetry lo registra
-export const tracer = trace.getTracer(TRACER_NAME);
+// se resuelve en cada uso, no al importar: desde la api 1.10 (build esm y cjs) un ProxyTracer sacado antes de
+// initTelemetry queda atado al proxy de la copia esm, y el register() del sdk (cjs) solo da delegado al suyo; el
+// global sí apunta siempre al registrado. sin esto, todos los spans de la plataforma serían no-op en silencio
+const current = (): Tracer => trace.getTracer(TRACER_NAME);
+
+export const tracer: Tracer = {
+  startSpan: (...args) => current().startSpan(...args),
+  startActiveSpan: ((...args: unknown[]) => {
+    const active = current();
+    return Reflect.apply(active.startActiveSpan, active, args);
+  }) as Tracer['startActiveSpan'],
+};
 
 // span que no registra nada: el que recibe fn cuando no se abre span real
 const NOOP_SPAN = trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
