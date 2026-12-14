@@ -36,8 +36,9 @@ const CATCH_ALL_ROUTES = new Set(['', '*', '/*']);
 const SENSITIVE_PARAM = /token|secret|code|pass|sig|credential|session/i;
 // segmento de plantilla que es un parámetro: `:name`, con patrón `{...}` u opcional `?`
 const PARAM_SEGMENT = /^:(\w+)/;
-// red de seguridad para segmentos que ninguna plantilla declara como parámetro (404, url de
-// webhook mal escrita): uno con pinta de token se tapa (ver tokenLike en redact.ts)
+// red de seguridad para cualquier segmento, lo declare o no una plantilla (un `:id` que es el id
+// de un consent pendiente, un 404, una url de webhook mal escrita): uno con pinta de token se
+// tapa (ver tokenLike en redact.ts)
 
 const log = createLogger('http');
 
@@ -47,22 +48,21 @@ const log = createLogger('http');
  * el codificado que mandó el cliente): se parte el mismo path sobre el que casó el router y
  * se tapan los segmentos que alguna plantilla declara como parámetro sensible. se usan todas
  * las rutas que casan, no solo la que respondió, porque un middleware puede cortar antes del
- * handler (el 401 del gate). fuera de los parámetros declarados no sensibles (`:id`), un
- * segmento con pinta de token también se tapa.
+ * handler (el 401 del gate). cualquier otro segmento con pinta de token se tapa igual, también
+ * el de un parámetro con nombre inocente (`:id`).
  */
 export function loggablePath(c: Context): string {
-  const params = matchedRoutes(c).flatMap((route) =>
-    route.path.split('/').flatMap((segment, i) => {
-      const name = PARAM_SEGMENT.exec(segment)?.[1];
-      return name ? [{ i, sensitive: SENSITIVE_PARAM.test(name) }] : [];
-    }),
+  const sensitive = new Set(
+    matchedRoutes(c).flatMap((route) =>
+      route.path.split('/').flatMap((segment, i) => {
+        const name = PARAM_SEGMENT.exec(segment)?.[1];
+        return name && SENSITIVE_PARAM.test(name) ? [i] : [];
+      }),
+    ),
   );
-  const sensitive = new Set(params.filter((p) => p.sensitive).map((p) => p.i));
-  const declared = new Set(params.map((p) => p.i));
-  const undeclaredToken = (segment: string, i: number) => !declared.has(i) && tokenLike(segment);
   return c.req.path
     .split('/')
-    .map((segment, i) => (sensitive.has(i) || undeclaredToken(segment, i) ? REDACTED : segment))
+    .map((segment, i) => (sensitive.has(i) || tokenLike(segment) ? REDACTED : segment))
     .join('/');
 }
 

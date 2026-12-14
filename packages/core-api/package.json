@@ -7,6 +7,10 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts"
+  },
   "dependencies": {
     "@platform/observability": "workspace:*"
   },
@@ -20,6 +24,7 @@
     "@opentelemetry/api": "^1.9.1",
     "@platform/config": "workspace:*",
     "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
     "typescript": "^5.7.0"
   }
 }

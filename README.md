@@ -115,7 +115,9 @@ también en el de la api: tsup los deja externos). con eso, sin más código:
 
 - **http**: span por request (`GET /api/albums/:id`, status, `user.id` vía el gate de
   sesión) + access log `[http] GET /api/x 200 12ms trace=<id>`. la respuesta lleva
-  `x-trace-id` y los 500 de `/api` devuelven `{ error, traceId }`.
+  `x-trace-id` y los 500 de `/api` devuelven `{ error, traceId }`. el path sale con los
+  parámetros sensibles por nombre (`:token`, `:secret`…) y todo segmento con pinta de token
+  (también el de un `:id`) como `REDACTED`; la query nunca.
 - **sqlite**: span hijo por sentencia dentro de una traza; las que pasan de
   `DB_SLOW_QUERY_MS` (100) se loguean siempre como `[db] query lenta`.
 - **fetch saliente**: span hijo + `traceparent`, así la traza sigue en el servicio
