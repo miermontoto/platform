@@ -81,6 +81,8 @@ export type ResultAction = (typeof RESULT_ACTION)[keyof typeof RESULT_ACTION];
 /** errores del kit fuera del sobre de v0 (los del cable son V0_ERROR_CODE). */
 export const RUNNER_HOST_ERROR = {
   machineLimit: 'machine_limit',
+  // el segmento exige features que la máquina no anunció (featuresNeeded): faltan en los requires del run.
+  missingFeatures: 'missing_features',
   runNotFound: 'run_not_found',
   illegalTransition: 'illegal_transition',
 } as const;

@@ -19,7 +19,7 @@ import {
   type ToolsetV1,
   type V0RunResource,
 } from '@platform/runner-protocol';
-import { claimResponseV0, composeRunV0, featuresNeeded, idleResponseV0, selectSegmentPrompts, v0RunnerBlockOf, type RunSpec, type SegmentPrompts } from '../src/index.js';
+import { claimResponseV0, composeRunV0, eventsBlockV0, featuresNeeded, idleResponseV0, selectSegmentPrompts, v0RunnerBlockOf, type RunSpec, type SegmentPrompts } from '../src/index.js';
 
 const DUCKHUNT = new URL('../fixtures/duckhunt/', import.meta.url);
 const JSON_INDENT = 2;
@@ -122,6 +122,13 @@ test('composeRunV0 reproduce los fixtures v0 de duckhunt byte a byte', () => {
   assert.equal(cases.length, 109);
 });
 
+test('el bloque events por defecto es el de duckhunt: la cadencia y los topes del protocolo', () => {
+  readdirSync(new URL('v0/', DUCKHUNT)).forEach((file) => {
+    const { events } = readJson<{ run: RunV0 }>(`v0/${file}`).run;
+    assert.deepEqual(events, eventsBlockV0(events.nextSeq, events.enabled), file);
+  });
+});
+
 const TOOLSET: ToolsetV1 = { v: 1, shell: 'none', fsWrite: false, memory: false, web: false, vcsPush: false, grants: [], platformTools: ['get_context'] };
 const SPEC: RunSpec<{ secret: string }> = {
   ids: { run: 'r_1' },
@@ -133,7 +140,7 @@ const SPEC: RunSpec<{ secret: string }> = {
   timeoutMs: 60_000,
   mcp: [{ name: 'app', url: 'https://app.test/mcp', token: 't', expiresAt: 1 }],
   lease: { heartbeatMs: 20_000 },
-  events: { enabled: true, nextSeq: 1, flushMs: 1000, flushCount: 20, batchMax: 50, bodyMaxChars: 4000, toolArgMaxChars: 200 },
+  events: eventsBlockV0(1),
   host: { secret: 'lo-del-host' },
 };
 const ALL = [...BASE, V0_FEATURE.effort, V0_FEATURE.attachments, V0_FEATURE.toolsetFsRead];

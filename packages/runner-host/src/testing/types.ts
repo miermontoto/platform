@@ -6,8 +6,9 @@
 // - ni oauth ni tokens de verdad: pair() da la máquina ya autenticada y el token per-run es un id opaco en memoria.
 // - ni db: las filas son objetos con la forma de rh_* (con `defaults` para las columnas de la app); nada persiste.
 // - pending (sin confirmar) viaja como paused: el estado del cable lo decide P4b.
-// - ni sweeper (ni lost, ni caducidad en cola), ni adjuntos por GET, ni retención: sweep() solo cierra preguntas y
-//   runs caducados por expiresAt.
+// - ni sweeper de latidos (lost, failed) ni retención: sweep() solo caduca runs en cola y preguntas.
+// - la fila de la máquina nace al vincular (pair), no en su primer claim; un claim reemplaza su anuncio.
+// - onRunFailed que devuelve algo re-encola el run aquí (la app no puede tocar estas filas) con su nota de blocker.
 // - una sola cola por usuario sin accepts (MACHINE_ACCEPTS_ALL) ni afinidad salvo la sesión: viaja si el segmento
 //   anterior fue en la misma máquina.
 
@@ -39,7 +40,8 @@ export interface FakeHostOptions<K extends string, X extends HostExt, H> {
   attachments?: AttachmentStore<K, X>;
   minFeatures: readonly string[];
   maxMachinesPerUser: number;
-  mcp?: { serverName: string; url: string };
+  // el mcp de la app en el run (mcpServers[0]) y el scope del principal de su token.
+  mcp?: { serverName: string; url: string; scope: string };
   // las columnas de la app en una fila nueva (las de `extend`).
   defaults?: { run?: () => X['run']; runner?: () => X['runner'] };
   // reloj (ms); por defecto Date.now.
@@ -63,6 +65,8 @@ export interface FakeDaemon<X extends HostExt = NoExt> {
   lease(runId: string, body: LeaseRequestV0): LeaseResponseV0;
   events(runId: string, body: EventsRequestV0): EventsResponseV0;
   result(runId: string, body: ResultRequestV0): Promise<ResultResponseV0>;
+  // la bajada de un adjunto del segmento en curso, con dueño, máquina y segmento comprobados; null = 404.
+  attachment(runId: string, n: number): Promise<{ body: Uint8Array | ReadableStream<Uint8Array>; size: number; mimeType?: string } | null>;
   unpair(): UnpairResponseV0;
 }
 

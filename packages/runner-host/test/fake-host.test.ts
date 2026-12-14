@@ -1,0 +1,225 @@
+// el host falso con una app de juguete con la forma de jevi: máquina pending hasta confirmarla, minFeatures, runs que
+// exigen adjuntos, choose por clase, onResult que re-encola una vez y sus tools mcp sobre el principal del token.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { z } from 'zod';
+import { createToolRegistry, defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
+import { V0_ATTACHMENTS_DIR_TOKEN, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
+import { MACHINE_STATE, RESULT_ACTION, RUN_STATUS, RUNNER_HOST_ERROR, type HostPolicy, type PromptComposer, type RunHooks, type RunPrincipal } from '../src/index.js';
+import { createFakeHost, type FakeHostOptions } from '../src/testing/index.js';
+
+type Kind = 'meal' | 'ping' | 'weekly';
+type X = { run: { subjectId: number | null }; runner: { firstSeenIp: string | null } };
+type Host = { attempt: number };
+const USER = 1;
+const OTHER = 2;
+const MIN = [V0_FEATURE.toolsetV1, V0_FEATURE.model, V0_FEATURE.toolsetFsRead];
+const PHOTO = { n: 1, name: 'comida.jpg', size: 3, sha256: 'b'.repeat(64), mimeType: 'image/jpeg' };
+const PRIORITY: Kind[] = ['meal', 'ping', 'weekly'];
+const toolset = (platformTools: string[]): ToolsetV1 => ({ v: 1, shell: 'none', fsWrite: false, memory: false, web: false, vcsPush: false, fsRead: false, grants: [], platformTools });
+
+function app(over: Partial<FakeHostOptions<Kind, X, Host>> = {}) {
+  let t = 1_000_000;
+  const policy: HostPolicy<Kind, X, Host> = {
+    machine: (m) => (m.confirmedAt ? MACHINE_STATE.ok : MACHINE_STATE.pending),
+    choose: (queue) => {
+      const best = Math.min(...queue.map((r) => PRIORITY.indexOf(r.kind)));
+      return queue.findIndex((r) => PRIORITY.indexOf(r.kind) === best);
+    },
+    segment: (run) => ({
+      profile: 'read',
+      isolation: 'worktree',
+      model: run.kind === 'weekly' ? 'opus' : 'sonnet',
+      toolset: toolset(run.kind === 'meal' ? ['get_meal_input', 'propose_meal'] : ['get_context', 'reply']),
+      timeoutMs: 300_000,
+      ...(run.kind === 'meal' && run.requires?.includes(V0_FEATURE.attachments) ? { attachments: [PHOTO] } : {}),
+      ext: { 'x-jevi': { subjectId: run.subjectId } },
+      // el run ya reclamado: su segmento es el que se abre.
+      host: { attempt: run.segment! },
+    }),
+  };
+  const prompts: PromptComposer<Kind, X, Host> = {
+    segment: (run, ctx) => {
+      const photo = ctx.policy.attachments?.length ? ` ${V0_ATTACHMENTS_DIR_TOKEN}/1-comida.jpg` : '';
+      return {
+        first: () => `first ${run.kind}${photo}`,
+        resume: () => `resume ${run.inputText}${ctx.question ? ` (q${ctx.question.id})` : ''}`,
+        retry: () => `retry ${run.kind}${photo}`,
+        fallback: () => `fallback ${run.kind} ${run.inputText}${photo}`,
+      };
+    },
+  };
+  const opts: FakeHostOptions<Kind, X, Host> = {
+    policy,
+    prompts,
+    minFeatures: MIN,
+    maxMachinesPerUser: 2,
+    mcp: { serverName: 'jevi', url: 'https://jevi.test/mcp', scope: 'run' },
+    defaults: { run: () => ({ subjectId: null }), runner: () => ({ firstSeenIp: '192.0.2.1' }) },
+    attachments: { open: (run, n) => (n === PHOTO.n ? { body: new Uint8Array([1, 2, 3]), size: 3, mimeType: PHOTO.mimeType } : null) },
+    now: () => (t += 1000),
+    ...over,
+  };
+  return createFakeHost(opts);
+}
+const FULL = { features: [...MIN, V0_FEATURE.attachments], version: '0.50.0', label: 'portátil' };
+
+test('vincular: pending hasta «es mi ordenador», upgrade_required sin minFeatures y como mucho maxMachinesPerUser', async () => {
+  const host = app();
+  host.runs.create({ userId: USER, kind: 'ping' });
+  const d = host.pair(USER, FULL);
+  assert.equal(d.machine.confirmedAt, null);
+  assert.equal(d.machine.firstSeenIp, '192.0.2.1');
+  assert.deepEqual(await d.claim(), { run: null, runner: { id: '1', name: null, paused: false, accepts: ['all'], maxSlots: null }, state: 'paused' });
+  host.machines.confirm(USER, d.machine.id);
+  assert.equal((await d.claim({ features: [V0_FEATURE.toolsetV1] })).state, 'upgrade_required');
+  assert.equal((await d.claim({ features: FULL.features })).run?.prompt, 'first ping');
+  host.pair(USER);
+  assert.throws(() => host.pair(USER), (e: Error & { code?: string }) => e.code === RUNNER_HOST_ERROR.machineLimit);
+  assert.doesNotThrow(() => host.pair(OTHER));
+});
+
+test('requires: un run con foto solo lo reclama quien anuncia adjuntos, y solo él baja el adjunto', async () => {
+  const host = app();
+  const meal = host.runs.create({ userId: USER, kind: 'meal', requires: [V0_FEATURE.attachments], ext: { subjectId: 42 } });
+  const old = host.pair(USER, { features: MIN });
+  const fresh = host.pair(USER, FULL);
+  [old, fresh].forEach((d) => host.machines.confirm(USER, d.machine.id));
+  assert.deepEqual(await old.claim(), { run: null, runner: { id: '1', name: null, paused: false, accepts: ['all'], maxSlots: null }, state: 'idle' });
+  const { run } = await fresh.claim();
+  assert.ok(run);
+  assert.equal(run.id, meal.publicId);
+  assert.deepEqual(run.attachments, { files: [PHOTO] });
+  assert.equal(run.prompt, `first meal ${V0_ATTACHMENTS_DIR_TOKEN}/1-comida.jpg`);
+  assert.deepEqual(run.ext, { 'x-jevi': { subjectId: 42 } });
+  assert.ok(!JSON.stringify(run).includes('attempt'), 'host nunca viaja');
+  assert.equal((await fresh.attachment(run.id, 1))?.size, 3);
+  assert.equal(await fresh.attachment(run.id, 2), null);
+  assert.equal(await old.attachment(run.id, 1), null, 'otra máquina');
+  assert.equal(await host.pair(OTHER, FULL).attachment(run.id, 1), null, 'otro usuario');
+});
+
+test('sin requires, un segmento que exige una feature no anunciada lanza y deja el run en cola', async () => {
+  const host = app({ policy: { machine: () => MACHINE_STATE.ok, segment: () => ({ profile: 'read', isolation: 'worktree', toolset: toolset([]), timeoutMs: 1, attachments: [PHOTO] }) } });
+  const run = host.runs.create({ userId: USER, kind: 'meal' });
+  const d = host.pair(USER, { features: MIN });
+  await assert.rejects(d.claim(), (e: Error & { code?: string }) => e.code === RUNNER_HOST_ERROR.missingFeatures);
+  assert.equal(host.runs.get(USER, run.id)?.status, RUN_STATUS.queued);
+  assert.equal(host.runs.get(USER, run.id)?.segment, null);
+});
+
+test('choose: meal antes que ping antes que weekly; slots llenos dan full', async () => {
+  const host = app();
+  host.runs.create({ userId: USER, kind: 'weekly' });
+  host.runs.create({ userId: USER, kind: 'ping' });
+  host.runs.create({ userId: USER, kind: 'meal' });
+  host.runs.create({ userId: OTHER, kind: 'meal' });
+  const d = host.pair(USER, { ...FULL, slots: 2 });
+  host.machines.confirm(USER, d.machine.id);
+  const kinds = [(await d.claim()).run?.prompt, (await d.claim()).run?.prompt];
+  assert.deepEqual(kinds, ['first meal', 'first ping']);
+  assert.equal((await d.claim()).state, 'full');
+});
+
+test('el agente: sus tools con el principal del token per-run, onResult re-encola una vez y el token muere al informar', async () => {
+  const seen: number[] = [];
+  const hooks: RunHooks<Kind, X, Host> = {
+    onResult: (run, report, h) => (seen.push(h!.attempt), h!.attempt === 1 && !report.result ? { action: RESULT_ACTION.requeue, input: 'falta propose_meal' } : { action: RESULT_ACTION.accept }),
+  };
+  const host = app({ hooks });
+  const run = host.runs.create({ userId: USER, kind: 'ping' });
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  const claimed = (await d.claim()).run!;
+  const token = claimed.mcpServers[0]!.token;
+  assert.deepEqual(claimed.mcpServers.map((s) => [s.name, s.url]), [['jevi', 'https://jevi.test/mcp']]);
+
+  type P = RunPrincipal<Kind, X, null>;
+  const getContext = defineTool<P, object>({ name: 'get_context', description: '', input: z.object({}), inputSchema: {}, access: TOOL_ACCESS.read, handler: ({ principal }) => ({ run: principal.run?.publicId }) });
+  const proposeMeal = defineTool<P, object>({ name: 'propose_meal', description: '', input: z.object({}), inputSchema: {}, access: TOOL_ACCESS.write, handler: () => null });
+  // allow de la app: solo un run vivo, y solo las tools de su toolset (platformTools del segmento).
+  const allowed: Record<Kind, string[]> = { meal: ['propose_meal'], ping: ['get_context'], weekly: [] };
+  const registry = createToolRegistry<P | null>({
+    tools: [getContext, proposeMeal] as McpTool<P | null>[],
+    allow: (p, _scope, tool) => !!p?.run && allowed[p.run.kind].includes(tool),
+  });
+  const principal = host.principal(token);
+  assert.equal(principal?.run?.id, run.id);
+  assert.deepEqual(registry.list(principal).map((t) => t.name), ['get_context']);
+  assert.deepEqual(await registry.call(principal, 'get_context', {}), { content: [{ type: 'text', text: JSON.stringify({ run: run.publicId }, null, 2) }] });
+  assert.equal((await registry.call(principal, 'propose_meal', {})).isError, true);
+
+  assert.deepEqual(await d.result(claimed.id, { segment: 1, status: 'done', session: { handle: 's1', resumed: false } }), { run: { id: run.publicId, status: RUN_STATUS.queued } });
+  assert.equal(host.principal(token), null, 'el token del segmento se revoca al informar');
+  assert.deepEqual(await d.result(claimed.id, { segment: 1, status: 'done' }), { run: { id: run.publicId, status: RUN_STATUS.queued }, duplicate: true });
+  const again = (await d.claim()).run!;
+  assert.equal(again.segment, 2);
+  assert.equal(again.prompt, 'resume falta propose_meal', 'misma máquina: viaja la sesión');
+  assert.deepEqual(again.session, { backend: 'claude_code', handle: 's1' });
+  await d.result(again.id, { segment: 2, status: 'done', result: 'hecho', usage: { costUsd: 0.5 } });
+  assert.deepEqual(seen, [1, 2]);
+  const done = host.runs.get(USER, run.id)!;
+  assert.equal(done.status, RUN_STATUS.done);
+  assert.equal(done.costUsd, 0.5);
+  assert.deepEqual(host.messages(run.id).map((m) => [m.kind, m.body]), [['result', 'hecho']]);
+  assert.deepEqual(host.segments(run.id).map((s) => s.reportedStatus), ['done', 'done']);
+});
+
+test('preguntas: el run queda waiting; la respuesta lo re-encola y el prompt la recibe (en otra máquina, el de respaldo)', async () => {
+  const host = app();
+  const run = host.runs.create({ userId: USER, kind: 'weekly' });
+  const a = host.pair(USER, FULL);
+  const b = host.pair(USER, FULL);
+  [a, b].forEach((d) => host.machines.confirm(USER, d.machine.id));
+  const first = (await a.claim()).run!;
+  assert.equal(await b.claim().then((r) => r.run), null);
+  const q = host.questions.ask(USER, run.id, { kind: 'yes_no', text: '¿sigo?' })!;
+  assert.equal(host.questions.ask(OTHER, run.id, { kind: 'yes_no', text: 'x' }), null);
+  await a.result(first.id, { segment: 1, status: 'done', session: { handle: 's1', resumed: false } });
+  assert.equal(host.runs.get(USER, run.id)?.status, RUN_STATUS.waiting);
+  assert.equal(host.runs.reply(USER, run.id, { text: 'sí', questionId: q.id })?.status, RUN_STATUS.queued);
+  assert.equal(host.questions.get(USER, q.id)?.status, 'answered');
+  const resumed = (await b.claim()).run!;
+  assert.equal(resumed.prompt, 'fallback weekly sí', 'otra máquina: sin sesión, el prompt de respaldo');
+  assert.equal(resumed.session, undefined);
+  assert.deepEqual(host.messages(run.id).map((m) => [m.kind, m.questionId]), [['reply', q.id]]);
+});
+
+test('lease, events y cancelación: idempotentes por seq, superseded en otro segmento, cancel al cancelar', async () => {
+  let cancelOnBeat = false;
+  const host = app({ hooks: { onHeartbeat: () => (cancelOnBeat ? { cancel: true, reason: 'el sujeto ya no existe' } : null) } });
+  const run = host.runs.create({ userId: USER, kind: 'ping' });
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  const claimed = (await d.claim()).run!;
+  assert.deepEqual(d.lease(claimed.id, { segment: 1, toolCalls: 3 }), { cancel: false });
+  assert.deepEqual(d.lease(claimed.id, { segment: 9 }), { cancel: true, reason: 'superseded' });
+  const ev = (seq: number) => ({ seq, kind: 'text' as const, body: `e${seq}` });
+  assert.deepEqual(d.events(claimed.id, { segment: 1, events: [ev(2), ev(1)] }), { accepted: 2, lastSeq: 2 });
+  assert.deepEqual(d.events(claimed.id, { segment: 1, events: [ev(2), ev(3)] }), { accepted: 1, lastSeq: 3 });
+  assert.deepEqual(host.feed(run.id).map((e) => e.seq), [1, 2, 3]);
+  cancelOnBeat = true;
+  assert.deepEqual(d.lease(claimed.id, { segment: 1 }), { cancel: true, reason: 'canceled' });
+  assert.equal(host.runs.get(USER, run.id)?.error, 'el sujeto ya no existe');
+  assert.equal(host.principal(claimed.mcpServers[0]!.token), null);
+
+  const next = host.runs.create({ userId: USER, kind: 'ping' });
+  const c2 = (await d.claim()).run!;
+  assert.equal(c2.events.nextSeq, 1);
+  assert.equal(host.runs.cancel(USER, next.id)?.status, RUN_STATUS.canceled);
+  assert.deepEqual(d.lease(c2.id, { segment: 1 }), { cancel: true, reason: 'canceled' });
+  assert.deepEqual(await d.result(c2.id, { segment: 1, status: 'canceled' }), { run: { id: next.publicId, status: RUN_STATUS.canceled } });
+});
+
+test('desvincular cancela sus runs vivos; el sweeper caduca los que nadie reclamó', async () => {
+  const host = app({ hooks: { explainUnclaimed: () => 'ninguna máquina conectada' } });
+  const live = host.runs.create({ userId: USER, kind: 'ping' });
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  await d.claim();
+  const stale = host.runs.create({ userId: USER, kind: 'weekly', expiresAt: new Date(0) });
+  assert.deepEqual(d.unpair(), { ok: true, runnerId: '1', canceled: [live.publicId] });
+  assert.equal(host.machines.list(USER).length, 0);
+  assert.deepEqual(host.sweep(), { lost: 0, failed: 0, expired: 1, questionsExpired: 0, purged: 0 });
+  assert.equal(host.runs.get(USER, stale.id)?.error, 'ninguna máquina conectada');
+});

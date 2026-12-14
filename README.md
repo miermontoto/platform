@@ -23,6 +23,13 @@ packages/
   oauth-as/   servidor de autorización oauth 2.1 de una app para el daemon del runner y
               clientes mcp: dcr, pkce s256, resource por audiencia, consent del host, refresh
               con rotación y tokens per-run revocables (licencia propia: polyform-nc)
+  runner-host/
+              host del cable agent-runner/0 de una app (el kit de duckhunt): tablas rh_*,
+              política neutra (HostPolicy), prompts por segmento, hooks, el run v0
+              compuesto (composeRunV0) y un host falso en memoria (./testing).
+              licencia propia (polyform-nc)
+  mcp-server/ endpoint mcp sin estado de una app: tools con scope y un allow del host
+              en cada list y cada call, errores como isError, bloques de contenido
   ui/         componentes svelte compartidos (SettingsTabs, SessionsPanel,
               DocPage + PrivacyPolicy + Support, LanguageSwitcher) + http +
               i18n + base.css (primitivas css móvil/táctil)
@@ -261,6 +268,35 @@ viejo del cliente con más pendientes. así un flood se pisa a sí mismo antes q
 las apps que no lo usan lo excluyen de su workspace (`!platform/packages/oauth-as`): así su
 lockfile congelado no ve sus dependencias.
 
+## host del runner (runner-host) y mcp (mcp-server)
+
+el kit de duckhunt que sirve el cable agent-runner/0 a un daemon byo (`duckhunt-runner`), para
+cualquier app. P4a congela sus interfaces y su núcleo puro; el router v0, el sweeper,
+`createRunnerHost` y el transporte de `createMcpEndpoint` llegan en P4b con la forma de sus tipos.
+
+```ts
+// db/schema.ts: las columnas del núcleo son las de duckhunt (RH_CORE_COLUMNS); las propias, en extend
+export const rh = defineRunnerHostTables({ userId: () => users.id, extend: { run: { subjectId: integer('subject_id') } } });
+
+// la política de la app: qué máquina trabaja, qué run toma y con qué toolset
+const policy: HostPolicy<Kind, RunnerHostExtOf<typeof rh>> = {
+  machine: (m) => (m.confirmedAt ? 'ok' : 'pending'),
+  choose: (queue) => …,                           // índice del run de la cola, o null
+  segment: (run, m) => ({ profile: 'read', isolation: 'worktree', toolset, timeoutMs }),
+};
+
+// las tools del mcp de la app: allow() decide en cada list y en cada call
+const tools = [defineTool({ name: 'get_context', description, input: z.object({}), access: 'read', handler })];
+const registry = createToolRegistry({ tools, allow: (principal, scope) => …, inputSchemaOf });
+```
+
+- **composeRunV0(spec, features)**: puro, claves en el orden de `RunV0`; `spec.host` nunca viaja.
+  reproduce byte a byte los 109 fixtures v0 de duckhunt (`fixtures/duckhunt/`, copia fijada con su
+  candado).
+- **createFakeHost** (`@platform/runner-host/testing`): la misma política, prompts y `composeRunV0`
+  en memoria, con un daemon que se conduce a mano (claim, lease, events, result, unpair). sin http,
+  oauth ni db (ver `src/testing/types.ts`).
+
 la caja de secretos de `@platform/auth` cifra columnas (tokens de terceros):
 `createSecretBox({ k1: key }, 'k1')` → `seal(texto, aad?)`, `open(sellado, aad?)` e
 `isCurrent(sellado)`. aes-256-gcm con el kid delante: rotar es añadir la clave nueva como actual y
@@ -497,5 +533,5 @@ no asumas que el drag funciona en la app nativa.
 comerciales**, citando la autoría y compartiendo las obras derivadas bajo la misma
 licencia. © Juan Mier.
 
-`packages/runner-protocol` y `packages/oauth-as` tienen su propia licencia,
+`packages/runner-protocol`, `packages/oauth-as` y `packages/runner-host` tienen su propia licencia,
 [PolyForm Noncommercial 1.0.0](./packages/runner-protocol/LICENSE) (el `LICENSE` de cada uno).

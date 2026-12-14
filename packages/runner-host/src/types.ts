@@ -162,10 +162,9 @@ export interface Notifier<K extends string = string, X extends HostExt = NoExt> 
   message(run: Run<K, X>, message: MessageRow): void;
 }
 
-/** los adjuntos de un run: los lista el claim y los baja el daemon (GET con dueño, máquina y segmento comprobados). */
+/** la bajada de un adjunto (GET con dueño, máquina y segmento ya comprobados); qué adjuntos viajan lo dice SegmentPolicy. */
 export interface AttachmentStore<K extends string = string, X extends HostExt = NoExt> {
-  list(run: Run<K, X>): MaybePromise<V0Attachment[]>;
-  // null = ya no existe (404).
+  // null = no es de este run o ya no existe (404).
   open(run: Run<K, X>, n: number): MaybePromise<{ body: Uint8Array | ReadableStream<Uint8Array>; size: number; mimeType?: string } | null>;
 }
 

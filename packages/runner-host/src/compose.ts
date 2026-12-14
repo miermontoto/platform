@@ -9,10 +9,16 @@
 // - el token de la carpeta de adjuntos va en el prompt si y solo si hay adjuntos (la regla del protocolo).
 
 import {
+  AGENT_RUN_EVENT_BATCH_MAX,
+  AGENT_RUN_EVENT_BODY_MAX_CHARS,
+  AGENT_RUN_EVENT_FLUSH_COUNT,
+  AGENT_RUN_EVENT_FLUSH_MS,
+  AGENT_RUN_EVENT_TOOL_ARG_MAX_CHARS,
   V0_ATTACHMENTS_DIR_TOKEN,
   V0_FEATURE,
   V0_RUNNER_STATE,
   type ClaimResponseV0,
+  type LegacyClaimEvents,
   type RunV0,
   type V0RunnerBlock,
   type V0RunnerState,
@@ -53,6 +59,17 @@ export function composeRunV0<H>(spec: RunSpec<H>, features: readonly string[]): 
     ...(spec.ext ? { ext: spec.ext } : {}),
   };
 }
+
+/** el bloque events del run: el feed desde nextSeq, con la cadencia y los topes del protocolo. */
+export const eventsBlockV0 = (nextSeq: number, enabled = true): LegacyClaimEvents => ({
+  enabled,
+  nextSeq,
+  flushMs: AGENT_RUN_EVENT_FLUSH_MS,
+  flushCount: AGENT_RUN_EVENT_FLUSH_COUNT,
+  batchMax: AGENT_RUN_EVENT_BATCH_MAX,
+  bodyMaxChars: AGENT_RUN_EVENT_BODY_MAX_CHARS,
+  toolArgMaxChars: AGENT_RUN_EVENT_TOOL_ARG_MAX_CHARS,
+});
 
 /** el bloque de la máquina en v0 (id opaco, accepts como lista). */
 export const v0RunnerBlockOf = (m: Pick<MachineRow, 'id' | 'name' | 'paused' | 'accepts' | 'maxSlots'>): V0RunnerBlock => ({

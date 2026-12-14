@@ -3,7 +3,7 @@
 // compuesto de un RunSpec; el router v0, el sweeper y createRunnerHost llegan en P4b con la forma de RunnerHostOptions.
 // el host falso para desarrollar contra él vive en `@platform/runner-host/testing`.
 export * from './constants.js';
-export { claimResponseV0, composeRunV0, featuresNeeded, idleResponseV0, selectSegmentPrompts, v0RunnerBlockOf } from './compose.js';
+export { claimResponseV0, composeRunV0, eventsBlockV0, featuresNeeded, idleResponseV0, selectSegmentPrompts, v0RunnerBlockOf } from './compose.js';
 export {
   defineRunnerHostTables,
   newRunPublicId,
