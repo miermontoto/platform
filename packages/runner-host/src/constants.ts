@@ -98,3 +98,38 @@ export const RUN_HEARTBEAT_TIMEOUT_MS = 3 * 60_000;
 export const RUN_LOST_TO_FAILED_MS = 30 * 60_000;
 export const RUN_TOKEN_TTL_MS = 24 * 60 * 60_000;
 export const QUESTION_TTL_MS = 24 * 60 * 60_000;
+export const RUN_SWEEP_INTERVAL_MS = 60_000;
+// runs cerrados más viejos que esto se purgan (salvo RunHooks.retainedRuns): los 180 días de duckhunt.
+export const RUN_RETENTION_MS = 180 * 24 * 60 * 60_000;
+
+/** path de la audiencia del runner: el daemon exige que `resource` del discovery sea `<base>` + esto, y el cable v0 cuelga
+ *  de él (V0_ENDPOINT). la app monta RunnerHost.router aquí. */
+export const RUNNER_HOST_MOUNT = '/api/runner';
+
+/** topes de lo que el kit guarda de un informe y de un latido (los de duckhunt). */
+export const RH_WIRE_LIMIT = {
+  errorChars: 2000,
+  // lo que acepta el informe: el doble de lo que el daemon recorta (como el legacy).
+  stderrTailChars: 8000,
+  workdirChars: 300,
+  modelChars: 80,
+  sessionHandleChars: 128,
+} as const;
+
+/** las tools mcp del kit para el agente de un run (questions-lite): preguntar a la persona y leer su respuesta. */
+export const RUNNER_HOST_TOOL = {
+  ask: 'ask_user',
+  answer: 'get_answer',
+} as const;
+// topes de una pregunta del agente.
+export const QUESTION_TEXT_MAX_CHARS = 500;
+export const QUESTION_OPTIONS_MAX = 4;
+export const QUESTION_OPTION_ID_MAX_CHARS = 40;
+export const QUESTION_OPTION_LABEL_MAX_CHARS = 60;
+
+/** los motivos con los que el kit cierra un run por su cuenta (el error del run). */
+export const RH_CLOSE_REASON = {
+  lost: 'runner perdido: sin latido y sin reaparición',
+  unclaimed: 'ningún runner reclamó el run antes de caducar',
+  questionExpired: 'la pregunta del agente caducó sin respuesta',
+} as const;
