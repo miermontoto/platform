@@ -37,6 +37,34 @@ export function pngImage(width: number, height: number, opts: { extra?: Buffer[]
   return Buffer.concat([PNG_SIGNATURE, pngChunk('IHDR', ihdr), ...(opts.extra ?? []), PNG_IDAT, pngChunk('IEND', Buffer.alloc(0)), opts.trailer ?? Buffer.alloc(0)]);
 }
 
+/** un frame de apng: el rectángulo de su fcTL. */
+export interface PngFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const fcTL = (sequence: number, f: PngFrame): Buffer =>
+  pngChunk('fcTL', Buffer.concat([u32be(sequence), u32be(f.width), u32be(f.height), u32be(f.x), u32be(f.y), Buffer.from([0, 1, 0, 10, 0, 0])]));
+
+/** apng: acTL (que declara `declared` o los que hay), el primer fcTL antes del IDAT si la imagen por defecto es frame, y
+ * cada frame siguiente como fcTL + fdAT. */
+export function apngImage(width: number, height: number, frames: PngFrame[], opts: { defaultIsFrame?: boolean; declared?: number } = {}): Buffer {
+  const first = opts.defaultIsFrame ?? true;
+  const ihdr = Buffer.concat([u32be(width), u32be(height), Buffer.from([8, 6, 0, 0, 0])]);
+  const later = first ? frames.slice(1) : frames;
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', ihdr),
+    pngChunk('acTL', Buffer.concat([u32be(opts.declared ?? frames.length), u32be(0)])),
+    ...(first ? [fcTL(0, frames[0]!)] : []),
+    PNG_IDAT,
+    ...later.flatMap((f, i) => [fcTL(1 + 2 * i, f), pngChunk('fdAT', Buffer.concat([u32be(2 + 2 * i), PNG_IDAT.subarray(8, -4)]))]),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 /** los chunks de metadatos de png que la subida quita (eXIf, tEXt, iTXt, zTXt, tIME), todos con el marcador. */
 export const pngMetadataChunks = (): Buffer[] => [
   pngChunk('eXIf', Buffer.concat([ascii('MM\0*'), ascii(METADATA_MARKER)])),
@@ -117,9 +145,9 @@ export function jpegImage(width: number, height: number, opts: JpegOptions = {})
 }
 
 // --- webp ---
-const riffChunk = (fourcc: string, data: Buffer): Buffer =>
+export const riffChunk = (fourcc: string, data: Buffer): Buffer =>
   Buffer.concat([ascii(fourcc), u32le(data.length), data, data.length % 2 ? Buffer.from([0]) : Buffer.alloc(0)]);
-const riff = (chunks: Buffer[]): Buffer => {
+export const riff = (chunks: Buffer[]): Buffer => {
   const body = Buffer.concat([ascii('WEBP'), ...chunks]);
   return Buffer.concat([ascii('RIFF'), u32le(body.length), body]);
 };
@@ -147,6 +175,33 @@ export function webpExtended(width: number, height: number, opts: { metadata?: b
     riffChunk('ICCP', ascii('perfil')),
     vp8Chunk(fw, fh),
     ...(meta ? [riffChunk('EXIF', Buffer.concat([ascii('MM\0*'), ascii(METADATA_MARKER)])), riffChunk('XMP ', ascii(`${METADATA_MARKER}x`))] : []),
+  ]);
+}
+
+/** un frame de webp animado: su rectángulo en el ANMF, el tamaño de su bitstream y chunks de más dentro. */
+export interface WebpFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  bitstream?: [number, number];
+  inner?: Buffer[];
+}
+
+/** webp animado: VP8X con el bit de animación (y exif/xmp con `metadata`), ANIM y un ANMF por frame. */
+export function webpAnimated(width: number, height: number, frames: WebpFrame[], opts: { metadata?: boolean } = {}): Buffer {
+  const meta = opts.metadata ?? false;
+  const flags = 0x02 | (meta ? 0x08 | 0x04 : 0);
+  return riff([
+    riffChunk('VP8X', Buffer.concat([Buffer.from([flags, 0, 0, 0]), u24le(width - 1), u24le(height - 1)])),
+    riffChunk('ANIM', Buffer.from([0, 0, 0, 0, 0, 0])),
+    ...frames.map((f) =>
+      riffChunk(
+        'ANMF',
+        Buffer.concat([u24le(f.x / 2), u24le(f.y / 2), u24le(f.width - 1), u24le(f.height - 1), u24le(100), Buffer.from([0]), vp8Chunk(...(f.bitstream ?? [f.width, f.height])), ...(f.inner ?? [])]),
+      ),
+    ),
+    ...(meta ? [riffChunk('EXIF', Buffer.concat([ascii('MM\0*'), ascii(METADATA_MARKER)]))] : []),
   ]);
 }
 
@@ -179,6 +234,19 @@ export function gifImage(width: number, height: number, opts: { metadata?: boole
     subBlocks(Buffer.from([0x4c, 0x01])),
     Buffer.from([0x3b]),
     ...(meta ? [ascii(METADATA_MARKER)] : []),
+  ]);
+}
+
+/** gif animado: pantalla lógica de ancho × alto y un frame (GCE + descriptor + datos) por rectángulo. */
+export function gifAnimated(width: number, height: number, frames: { left: number; top: number; width: number; height: number }[]): Buffer {
+  const still = gifImage(width, height, { metadata: false });
+  const header = still.subarray(0, still.indexOf(Buffer.from([0x21, 0xf9])));
+  return Buffer.concat([
+    header,
+    ...frames.map((f) =>
+      Buffer.concat([Buffer.from([0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x2c]), u16le(f.left), u16le(f.top), u16le(f.width), u16le(f.height), Buffer.from([0, 2]), subBlocks(Buffer.from([0x4c, 0x01]))]),
+    ),
+    Buffer.from([0x3b]),
   ]);
 }
 
@@ -239,7 +307,15 @@ export function heifFile(spec: HeifFile): Buffer {
   // índice (desde 1) de la primera propiedad de cada item en el ipco: los mismos offsets, contando propiedades.
   const firstProp = offsets(spec.items.map((it) => ({ ...it, data: Buffer.alloc(it.props?.length ?? 0) })), 1);
   const withProps = spec.items.filter((it) => (it.props?.length ?? 0) > 0);
-  const ipma = fullBox('ipma', 0, u32be(withProps.length), ...withProps.map((it) => Buffer.concat([u16be(it.id), Buffer.from([it.props!.length, ...it.props!.map((_, k) => 0x80 | (firstProp.get(it.id)! + k))])])));
+  // más de 127 propiedades piden índices de 15 bits (flags & 1).
+  const wide = spec.items.reduce((n, it) => n + (it.props?.length ?? 0), 0) > 0x7f;
+  const index = (i: number): Buffer => (wide ? u16be(0x8000 | i) : Buffer.from([0x80 | i]));
+  const ipma = box(
+    'ipma',
+    Buffer.from([0, 0, 0, wide ? 1 : 0]),
+    u32be(withProps.length),
+    ...withProps.map((it) => Buffer.concat([u16be(it.id), Buffer.from([it.props!.length]), ...it.props!.map((_, k) => index(firstProp.get(it.id)! + k))])),
+  );
   const iref = spec.refs?.length ? [fullBox('iref', 0, ...spec.refs.map((r) => box(r.type, u16be(r.from), u16be(r.to.length), ...r.to.map(u16be))))] : [];
   const version = spec.items.some((it) => it.inIdat) ? 1 : 0;
   const inMdat = spec.items.filter((it) => !it.inIdat);

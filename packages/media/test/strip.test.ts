@@ -1,7 +1,8 @@
 // ningún metadato sobrevive y la estructura sigue siendo válida: jpeg sin APP1 exif/xmp (ni iptc, COM, mpf, miniatura
 // jfif ni secundaria) con su recorrido de segmentos completo; png sin eXIf/tEXt/iTXt/zTXt/tIME con el crc de cada
-// chunk correcto; webp sin EXIF/XMP con el tamaño RIFF y los bits del VP8X rehechos; gif sin comentario ni xmp; heif
-// con sus items Exif/xmp a cero y la imagen intacta. los recorridos de la salida son propios del test, no del código.
+// chunk correcto; webp sin EXIF/XMP con el tamaño RIFF y los bits del VP8X rehechos; gif sin comentario ni xmp;
+// animaciones con sus frames; heif con todo item salvo el primario, sus teselas y su alfa a cero y la imagen intacta.
+// los recorridos de la salida son propios del test, no del código.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -10,6 +11,7 @@ import { IMAGE_MIME, prepareImage, type ImageMime } from '../src/index.js';
 import { exifOrientation, isExifApp1, JPEG_MARKER, jpegStructure, orientationApp1 } from '../src/jpeg.js';
 import {
   ALPHA_URN,
+  apngImage,
   auxC,
   DEPTH_URN,
   gifImage,
@@ -30,6 +32,7 @@ import {
   pngChunk,
   pngImage,
   pngMetadataChunks,
+  webpAnimated,
   webpExtended,
 } from './fixtures.js';
 
@@ -166,6 +169,26 @@ test('webp: fuera EXIF y XMP; tamaño RIFF rehecho, bits exif/xmp del VP8X apaga
   assert.equal(out[20]! & 0x20, 0x20, 'el bit icc sigue');
   assert.deepEqual(out, webpExtended(300, 200, { metadata: false }));
   assert.deepEqual([prepared.width, prepared.height], [300, 200]);
+});
+
+test('animaciones: el webp pierde su EXIF y conserva ANIM y cada ANMF entero; el apng, acTL, fcTL y fdAT', () => {
+  const frames = [
+    { x: 0, y: 0, width: 32, height: 16 },
+    { x: 8, y: 4, width: 24, height: 12 },
+  ];
+  const webp = webpAnimated(32, 16, frames, { metadata: true });
+  const webpOut = prepare(webp).bytes;
+  assert.ok(hasMarker(webp));
+  assert.equal(hasMarker(webpOut), false);
+  assert.deepEqual(webpFourccs(webpOut), ['VP8X', 'ANIM', 'ANMF', 'ANMF']);
+  assert.equal(webpOut[20]! & 0x0c, 0, 'bits exif/xmp del VP8X apagados');
+  const apng = apngImage(32, 16, frames);
+  // un tEXt con el marcador tras el IHDR (firma 8 + IHDR 25).
+  const ihdrEnd = 33;
+  const withText = Buffer.concat([apng.subarray(0, ihdrEnd), pngMetadataChunks()[1]!, apng.subarray(ihdrEnd)]);
+  const apngOut = prepare(withText).bytes;
+  assert.equal(hasMarker(apngOut), false);
+  assert.deepEqual(pngTypes(apngOut), ['IHDR', 'acTL', 'fcTL', 'IDAT', 'fcTL', 'fdAT', 'IEND']);
 });
 
 test('gif: fuera comentario, xmp y lo de tras el trailer; el bucle NETSCAPE2.0 se queda', () => {

@@ -4,7 +4,7 @@
 // bomba no cuesta más que su recorrido.
 
 import { createHash } from 'node:crypto';
-import { IMAGE_MIME, MEDIA_ERROR, MEDIA_MAX_PIXELS, type ImageMime } from './constants.js';
+import { IMAGE_MIME, MEDIA_ERROR, MEDIA_MAX_ANIMATION_PIXELS, MEDIA_MAX_FRAMES, MEDIA_MAX_PIXELS, type ImageMime } from './constants.js';
 import { MediaError, malformed } from './errors.js';
 import { parseGif } from './gif.js';
 import { parseIsoBmff } from './isobmff.js';
@@ -33,8 +33,8 @@ const assertLimit = (name: string, value: number): void => {
 /**
  * prepara una subida (ver cabecera). nunca muta la entrada. lanza MediaError: too_large (> maxBytes), unsupported_type
  * (sin firma de imagen), type_not_allowed (fuera de `allow`), malformed (estructura que no se recorre entera) o
- * too_many_pixels (> maxPx por lado o > MEDIA_MAX_PIXELS, en la imagen o en una de sus piezas). caso de uso: el paso
- * previo a guardar una foto.
+ * too_many_pixels (> maxPx por lado o > MEDIA_MAX_PIXELS en la imagen o una de sus piezas, > MEDIA_MAX_FRAMES piezas o
+ * > MEDIA_MAX_ANIMATION_PIXELS entre todas). caso de uso: el paso previo a guardar una foto.
  */
 export function prepareImage(input: Uint8Array, opts: PrepareImageOptions): PreparedImage {
   assertLimit('maxPx', opts.maxPx);
@@ -56,7 +56,18 @@ export function prepareImage(input: Uint8Array, opts: PrepareImageOptions): Prep
       );
     if (!fits(image)) throw tooMany('the image', image);
     const oversized = image.parts.find((p) => !fits(p));
-    if (oversized) throw tooMany('a tile or layer of the image', oversized);
+    if (oversized) throw tooMany('a frame, tile or layer of the image', oversized);
+    if (image.parts.length > MEDIA_MAX_FRAMES) {
+      throw new MediaError(MEDIA_ERROR.tooManyPixels, `the image has ${image.parts.length} frames or tiles: the limit is ${MEDIA_MAX_FRAMES}`, mime);
+    }
+    const decoded = image.parts.reduce((sum, p) => sum + p.width * p.height, 0);
+    if (decoded > MEDIA_MAX_ANIMATION_PIXELS) {
+      throw new MediaError(
+        MEDIA_ERROR.tooManyPixels,
+        `the image decodes ${decoded} px across its ${image.parts.length} frames or tiles: the limit is ${MEDIA_MAX_ANIMATION_PIXELS / PIXELS_PER_MP} MP`,
+        mime,
+      );
+    }
     const stripped = image.strip();
     return { bytes: stripped, mime, width, height, sha256: createHash('sha256').update(stripped).digest('hex') };
   } catch (err) {

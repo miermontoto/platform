@@ -21,7 +21,8 @@ conocida; el nombre y el tipo declarado nunca cuentan) → `type_not_allowed` si
 heic, heif y avif se rechazan salvo que la app los admita) → la estructura recorrida entera sin decodificar
 (`malformed` si está truncada, una longitud miente o algo no se puede recorrer: fail closed) → `too_many_pixels` si un
 lado pasa de maxPx o ancho × alto de `MEDIA_MAX_PIXELS` (50 MP), en la imagen o en cualquier pieza que se decodifique
-aparte (las teselas y el alfa de una rejilla heif) → limpieza → sha256. todo rechazo es un `MediaError`
+aparte (los frames de una animación; las teselas y el alfa de una rejilla heif), si hay más de `MEDIA_MAX_FRAMES` (1000)
+piezas o si entre todas suman más de `MEDIA_MAX_ANIMATION_PIXELS` (200 MP) → limpieza → sha256. todo rechazo es un `MediaError`
 con un `code` estable (`MEDIA_ERROR`) para traducirlo; unas opciones absurdas son un `RangeError`. nunca muta la
 entrada. `width`/`height` son las que se ven (orientación exif o `irot` aplicadas).
 
@@ -37,6 +38,10 @@ lo que se quita y lo que se queda:
 - **webp**: fuera `EXIF`, `XMP ` y cualquier chunk desconocido, con el tamaño RIFF rehecho y los bits exif/xmp del VP8X
   apagados.
 - **gif**: fuera comentarios y extensiones de aplicación salvo la del bucle; lo de tras el trailer tampoco.
+- **animaciones**: cada frame cabe en el lienzo (el descriptor de un gif en su pantalla lógica, un `ANMF` de webp en el
+  VP8X, un `fcTL` de apng en el IHDR) o es `malformed`. un webp fijo tiene un solo bitstream que llena el lienzo; dentro
+  de un `ANMF` (que se copia entero) solo van su alfa y un bitstream de su tamaño. el `acTL` cuenta exactamente los
+  `fcTL`.
 - **heic, heif, avif**: se quedan el item primario (`pitm`), sus teselas (`dimg`) y su alfa (`auxl` con el urn de
   alfa); los datos de cualquier otro item (Exif, xmp, la miniatura `thmb`, mapas de profundidad o de ganancia, mattes)
   se ponen a cero en su sitio: sus offsets los fija `iloc` y quitarlos movería todo. sin primario, con un item que se
@@ -46,7 +51,7 @@ lo que se quita y lo que se queda:
   su `ispe`; un derivado que no se sabe medir (`iovl`, `iden`, `tmap`) o una `ispe` corta: `malformed`.
 
 non-goals: decodificar (los píxeles no se tocan; un jpeg puede llevar lo que quiera en sus datos de entropía), svg, las
-secuencias heif y el número de frames de una animación (lo acota maxBytes).
+secuencias heif.
 
 ## createBlobStore({ root })
 
