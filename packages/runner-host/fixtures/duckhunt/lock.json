@@ -1,0 +1,10 @@
+{
+  "source": {
+    "repo": "duckhunt",
+    "commit": "c7a41c826cf191bedeab208f6000721437af8957",
+    "path": "packages/runner-protocol/fixtures"
+  },
+  "version": "0.39.0",
+  "contentHash": "e0b84fb96dba3bd2d7ccd324605ec4d4406679a012085b99770c5d651999e38d",
+  "sets": ["claim-kits", "toolset-v1", "v0"]
+}
