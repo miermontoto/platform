@@ -20,6 +20,9 @@
 //   reinicio onResult recibe host undefined y la bajada de un adjunto de ese segmento es 404 (falla cerrado).
 // - un run lost sigue siendo de su máquina: su latido lo reabre, su informe lo cierra y su token per-run vale (el
 //   barrido no lo revoca hasta que pasa a failed), como en duckhunt.
+// - el timeout del segmento es del kit: el claim guarda deadline_at (claimed_at + timeoutMs) y, pasada la gracia para el
+//   informe del daemon (RUN_SEGMENT_GRACE_MS), el latido responde cancel (closed), el barrido lo cierra aunque lata y
+//   principal() rechaza su token. sale failed con RH_CLOSE_REASON.timeout, como el informe del daemon que corta el suyo.
 // - sinks, notifier y los hooks salvo onResult son best-effort: un fallo se loguea y no rompe nada del kit.
 
 import { and, eq, inArray, isNotNull, lt, type SQL } from 'drizzle-orm';
@@ -64,8 +67,8 @@ import {
   RUN_HEARTBEAT_TIMEOUT_MS,
   RUN_LOST_TO_FAILED_MS,
   RUN_RETENTION_MS,
+  RUN_SEGMENT_GRACE_MS,
   RUN_STATUS,
-  RUN_TOKEN_TTL_MS,
   RUNNER_HOST_ERROR,
   RUNNER_HOST_MOUNT,
   type MachineState,
@@ -74,7 +77,7 @@ import {
 } from './constants.js';
 import { createV0Router, type V0Caller, type V0Core, type V0Outcome } from './router.js';
 import { RUN_CLOSED_STATUSES, RunnerHostStore } from './store.js';
-import { newRunPublicId } from './tables.js';
+import { newRunPublicId, segmentOverdue } from './tables.js';
 import { runnerHostTools } from './tools.js';
 import type { ClaimBodyV0 } from './wire.js';
 import { V0_HOST_LIMITS } from './wire.js';
@@ -229,6 +232,8 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
         status: RUN_STATUS.running,
         segment: (chosen.segment ?? 0) + 1,
         claimedAt: at,
+        // el del segmento anterior no vale (el barrido lo cerraría): lo pone el claim con la política.
+        deadlineAt: null,
         startedAt: chosen.startedAt ?? at,
         lastHeartbeatAt: at,
         runnerId: m.id,
@@ -249,6 +254,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
         status: before.status,
         segment: before.segment,
         claimedAt: before.claimedAt,
+        deadlineAt: before.deadlineAt,
         startedAt: before.startedAt,
         lastHeartbeatAt: before.lastHeartbeatAt,
         runnerId: before.runnerId,
@@ -287,12 +293,12 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
       const prompts = await opts.prompts.segment(run, { machine: m, policy: { ...policy, host }, question });
       const session = run.sessionId !== null && before.runnerId === m.id;
       const out = store.tx(() => {
-        const current = store.patchRun(run.id, { profile: policy.profile, isolation: policy.isolation }, stillCurrent(run));
+        const current = store.patchRun(run.id, { profile: policy.profile, isolation: policy.isolation, deadlineAt: new Date(at.getTime() + policy.timeoutMs) }, stillCurrent(run));
         if (!current) return null;
         opts.tokens.revokeRun(run.id);
         const issued = opts.tokens.issueRunToken(
           { userId: caller.userId, clientId: caller.clientId, scope: opts.mcp.scope, grant: caller.grant },
-          { runId: run.id, segment, audience: opts.mcp.audience, ttlMs: opts.mcp.ttlMs ?? RUN_TOKEN_TTL_MS },
+          { runId: run.id, segment, audience: opts.mcp.audience, ttlMs: opts.mcp.ttlMs ?? policy.timeoutMs + RUN_SEGMENT_GRACE_MS },
         );
         const spec: RunSpec<H> = {
           ...policy,
@@ -330,6 +336,10 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     if (run.status === RUN_STATUS.canceled) return ok({ cancel: true, reason: V0_LEASE_REASON.canceled });
     if (!LIVE.includes(run.status)) return ok({ cancel: true, reason: V0_LEASE_REASON.closed });
     const at = now();
+    if (segmentOverdue(run, at.getTime())) {
+      failUnreported(run, RH_CLOSE_REASON.timeout, stillCurrent(run), at);
+      return ok({ cancel: true, reason: V0_LEASE_REASON.closed });
+    }
     const reopened = run.status === RUN_STATUS.lost;
     const beat = store.patchRun(
       run.id,
@@ -440,6 +450,19 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     if (!queued) return failed;
     message(queued, MESSAGE_KIND.blocker, (retried as { note: string }).note);
     return queued;
+  }
+
+  // un segmento que acaba sin informe (perdido o pasado de tiempo): failed, su token revocado y su segmento cerrado.
+  function failUnreported(run: Run<K, X>, error: string, guard: SQL, at: Date): Run<K, X> | null {
+    const failed = store.patchRun(run.id, { status: RUN_STATUS.failed, error, endedAt: at, updatedAt: at }, guard);
+    if (!failed) return null;
+    opts.tokens.revokeRun(run.id);
+    forget(run.id);
+    if (run.segment !== null) store.endOpenSegment(run.id, run.segment, at);
+    const closed = afterFailure(failed);
+    emitRun(closed);
+    turnClosed(closed);
+    return closed;
   }
 
   function unpair(caller: V0Caller<G>): UnpairResponseV0 {
@@ -564,7 +587,11 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
 
   function sweep(nowMs = clock()): RunnerHostSweep {
     const at = new Date(nowMs);
-    const counts: RunnerHostSweep = { lost: 0, failed: 0, expired: 0, questionsExpired: 0, purged: 0 };
+    const counts: RunnerHostSweep = { lost: 0, failed: 0, timedOut: 0, expired: 0, questionsExpired: 0, purged: 0 };
+    // pasado de tiempo (y de la gracia para el informe) → failed, lata o no: antes que lost, que lo dejaría vivir.
+    store.runsWhere(and(inArray(tRuns.status, [...LIVE]), isNotNull(tRuns.deadlineAt), lt(tRuns.deadlineAt, new Date(nowMs - RUN_SEGMENT_GRACE_MS)))).forEach((run) => {
+      if (failUnreported(run, RH_CLOSE_REASON.timeout, stillCurrent(run), at)) counts.timedOut += 1;
+    });
     // sin latido → lost, sin revocar su token: el daemon legítimo lo reabre con su latido.
     store.runsWhere(and(eq(tRuns.status, RUN_STATUS.running), isNotNull(tRuns.lastHeartbeatAt), lt(tRuns.lastHeartbeatAt, new Date(nowMs - RUN_HEARTBEAT_TIMEOUT_MS)))).forEach((run) => {
       const lost = store.patchRun(run.id, { status: RUN_STATUS.lost, updatedAt: at }, eq(tRuns.status, RUN_STATUS.running));
@@ -574,15 +601,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     });
     // lost demasiado tiempo → failed: su segmento termina sin informe.
     store.runsWhere(and(eq(tRuns.status, RUN_STATUS.lost), lt(tRuns.updatedAt, new Date(nowMs - RUN_LOST_TO_FAILED_MS)))).forEach((run) => {
-      const failed = store.patchRun(run.id, { status: RUN_STATUS.failed, error: RH_CLOSE_REASON.lost, endedAt: at, updatedAt: at }, eq(tRuns.status, RUN_STATUS.lost));
-      if (!failed) return;
-      counts.failed += 1;
-      opts.tokens.revokeRun(run.id);
-      forget(run.id);
-      if (run.segment !== null) store.endOpenSegment(run.id, run.segment, at);
-      const closed = afterFailure(failed);
-      emitRun(closed);
-      turnClosed(closed);
+      if (failUnreported(run, RH_CLOSE_REASON.lost, eq(tRuns.status, RUN_STATUS.lost), at)) counts.failed += 1;
     });
     // en cola sin reclamar al caducar → canceled con el porqué de la app.
     store.runsWhere(and(eq(tRuns.status, RUN_STATUS.queued), isNotNull(tRuns.expiresAt), lt(tRuns.expiresAt, new Date(nowMs + 1)))).forEach((run) => {
@@ -619,7 +638,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     const token = raw ? opts.tokens.validate(raw, opts.mcp.audience) : null;
     if (!token || token.runId === null || token.segment === null) return null;
     const run = store.run(token.userId, token.runId);
-    if (!run || !LIVE.includes(run.status) || run.segment !== token.segment) return null;
+    if (!run || !LIVE.includes(run.status) || run.segment !== token.segment || segmentOverdue(run, clock())) return null;
     return { userId: token.userId, clientId: token.clientId, scope: token.scope, grant: token.grant, run, segment: token.segment };
   }
 

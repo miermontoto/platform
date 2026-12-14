@@ -232,6 +232,8 @@ export interface RunnerHostSweep {
   lost: number;
   // lost demasiado tiempo → failed.
   failed: number;
+  // running o lost pasado su timeout y la gracia (RUN_SEGMENT_GRACE_MS) → failed.
+  timedOut: number;
   // en cola sin reclamar al caducar → canceled.
   expired: number;
   questionsExpired: number;
@@ -248,6 +250,8 @@ export interface RunnerHostMcp<E extends Env = Env> {
   url(c: Context<E>): string;
   // scope del token per-run.
   scope: string;
+  // vida del token per-run; por defecto el timeout del segmento + RUN_SEGMENT_GRACE_MS (pasado eso, principal() lo
+  // rechaza igual).
   ttlMs?: number;
 }
 

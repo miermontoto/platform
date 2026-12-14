@@ -12,15 +12,16 @@ import {
   QUESTION_STATUS,
   QUESTION_TTL_MS,
   RESULT_ACTION,
+  RH_CLOSE_REASON,
   RUN_ACTIVE_STATUSES,
   RUN_HEARTBEAT_INTERVAL_MS,
+  RUN_SEGMENT_GRACE_MS,
   RUN_STATUS,
-  RUN_TOKEN_TTL_MS,
   RUNNER_HOST_ERROR,
   type MachineState,
   type MessageKind,
 } from '../constants.js';
-import { newRunPublicId, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
+import { newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
 import type { HostExt, Machine, NoExt, ResultDecision, Run, RunSpec } from '../types.js';
 import type { FakeAnnounce, FakeDaemon, FakeHost, FakeHostOptions } from './types.js';
 
@@ -89,6 +90,24 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
   const requeue = (run: Run<K, X>, input: string | null) => {
     Object.assign(run, { status: RUN_STATUS.queued, inputText: input, queuedAt: now(), endedAt: null, error: null });
     touch(run);
+  };
+  // failed; la app puede re-encolarlo (onRunFailed) con la nota de su blocker.
+  const failRun = (run: Run<K, X>, error: string | null) => {
+    Object.assign(run, { status: RUN_STATUS.failed, error, endedAt: now() });
+    const retried = opts.hooks?.onRunFailed?.(copy(run));
+    if (!retried) return;
+    requeue(run, run.inputText);
+    message(run, MESSAGE_KIND.blocker, retried.note);
+  };
+  const live = (run: Run<K, X>) => run.status === RUN_STATUS.running || run.status === RUN_STATUS.lost;
+  // pasado su timeout y la gracia, sin informe: failed con el segmento cerrado, como createRunnerHost.
+  const timeOut = (run: Run<K, X>) => {
+    revoke(run.id);
+    segments.filter((s) => s.runId === run.id && s.segment === run.segment && s.endedAt === null).forEach((s) => (s.endedAt = now()));
+    failRun(run, RH_CLOSE_REASON.timeout);
+    answering.delete(run.id);
+    touch(run);
+    opts.hooks?.onTurnClosed?.(copy(run));
   };
 
   function pair(userId: number, first: FakeAnnounce = {}): FakeDaemon<X> {
@@ -174,7 +193,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         // reclamado ya (otro claim no lo ve tras el await); si el segmento no puede salir, vuelve a como estaba.
         const before = copy(run);
         const previousRunner = run.runnerId;
-        Object.assign(run, { status: RUN_STATUS.running, segment: (run.segment ?? 0) + 1, claimedAt: at, startedAt: run.startedAt ?? at, lastHeartbeatAt: at, runnerId: id, runnerLabel: m.name ?? m.label, segmentToolCalls: null, updatedAt: at });
+        Object.assign(run, { status: RUN_STATUS.running, segment: (run.segment ?? 0) + 1, claimedAt: at, deadlineAt: null, startedAt: run.startedAt ?? at, lastHeartbeatAt: at, runnerId: id, runnerLabel: m.name ?? m.label, segmentToolCalls: null, updatedAt: at });
         try {
           const segment = run.segment!;
           const { host, ...policy } = await opts.policy.segment(copy(run), copy(m), ctx);
@@ -191,7 +210,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
             segment,
             ...selectSegmentPrompts(prompts, { input: run.inputText !== null, session }),
             ...(session ? { session: { backend: V0_BACKEND.claudeCode, handle: run.sessionId! } } : {}),
-            mcp: [{ name: mcp.serverName, url: mcp.url, token, expiresAt: at.getTime() + RUN_TOKEN_TTL_MS }],
+            mcp: [{ name: mcp.serverName, url: mcp.url, token, expiresAt: at.getTime() + policy.timeoutMs + RUN_SEGMENT_GRACE_MS }],
             lease: { heartbeatMs: RUN_HEARTBEAT_INTERVAL_MS },
             events: eventsBlockV0(Math.max(0, ...feed.filter((e) => e.runId === run.id).map((e) => e.seq)) + 1),
           };
@@ -199,7 +218,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
           tokens.set(token, { userId, clientId: m.clientId, runId: run.id, segment });
           hosts.set(segKey(run.id, segment), host);
           files.set(segKey(run.id, segment), policy.attachments ?? []);
-          Object.assign(run, { profile: policy.profile, isolation: policy.isolation });
+          Object.assign(run, { profile: policy.profile, isolation: policy.isolation, deadlineAt: new Date(at.getTime() + policy.timeoutMs) });
           segments.push({ id: ++ids.segment, runId: run.id, userId, runnerId: id, segment, profile: policy.profile, claimedAt: at, endedAt: null, costDeltaUsd: null, toolCalls: null, reportedStatus: null, model: policy.model ?? null, effort: policy.effort ?? null });
           touch(run);
           return claimResponseV0(v0, block);
@@ -213,7 +232,11 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         const run = ownRun(publicId);
         if (!current(run, body.segment)) return { cancel: true, reason: V0_LEASE_REASON.superseded };
         if (run.status === RUN_STATUS.canceled) return { cancel: true, reason: V0_LEASE_REASON.canceled };
-        if (run.status !== RUN_STATUS.running && run.status !== RUN_STATUS.lost) return { cancel: true, reason: V0_LEASE_REASON.closed };
+        if (!live(run)) return { cancel: true, reason: V0_LEASE_REASON.closed };
+        if (segmentOverdue(run, clock())) {
+          timeOut(run);
+          return { cancel: true, reason: V0_LEASE_REASON.closed };
+        }
         Object.assign(run, { status: RUN_STATUS.running, lastHeartbeatAt: now(), segmentToolCalls: body.toolCalls ?? run.segmentToolCalls });
         const verdict = opts.hooks?.onHeartbeat?.(copy(run));
         if (verdict) {
@@ -258,14 +281,8 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
             Object.assign(run, { status: waiting ? RUN_STATUS.waiting : RUN_STATUS.done, result: body.result ?? null, inputText: null, endedAt: waiting ? null : now() });
             if (body.result) message(run, MESSAGE_KIND.result, body.result);
           }
-        } else if (body.status === V0_RESULT_STATUS.failed) {
-          Object.assign(run, { status: RUN_STATUS.failed, error: body.error ?? null, endedAt: now() });
-          const retried = opts.hooks?.onRunFailed?.(copy(run));
-          if (retried) {
-            requeue(run, run.inputText);
-            message(run, MESSAGE_KIND.blocker, retried.note);
-          }
-        } else Object.assign(run, { status: RUN_STATUS.canceled, inputText: null, endedAt: now() });
+        } else if (body.status === V0_RESULT_STATUS.failed) failRun(run, body.error ?? null);
+        else Object.assign(run, { status: RUN_STATUS.canceled, inputText: null, endedAt: now() });
         answering.delete(run.id);
         touch(run);
         opts.hooks?.onTurnClosed?.(copy(run));
@@ -314,6 +331,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
           requires: input.requires?.length ? [...input.requires] : null,
           queuedAt: at,
           claimedAt: null,
+          deadlineAt: null,
           startedAt: null,
           lastHeartbeatAt: null,
           endedAt: null,
@@ -434,7 +452,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
     principal(token) {
       const t = tokens.get(token);
       const run = t && runs.find((r) => r.id === t.runId);
-      if (!t || !run || run.segment !== t.segment || run.status !== RUN_STATUS.running) return null;
+      if (!t || !run || run.segment !== t.segment || run.status !== RUN_STATUS.running || segmentOverdue(run, clock())) return null;
       return { userId: t.userId, clientId: t.clientId, scope: mcp.scope, grant: null, run: copy(run), segment: t.segment };
     },
 
@@ -443,11 +461,13 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
     messages: (runId) => messages.filter((m) => m.runId === runId).map(copy),
 
     sweep(nowMs = clock()) {
+      const late = runs.filter((r) => live(r) && segmentOverdue(r, nowMs));
+      late.forEach(timeOut);
       const expired = runs.filter((r) => r.status === RUN_STATUS.queued && r.expiresAt !== null && r.expiresAt.getTime() <= nowMs);
       expired.forEach((r) => cancel(r, opts.hooks?.explainUnclaimed?.(copy(r), nowMs) ?? null));
       const stale = questions.filter((q) => q.status === QUESTION_STATUS.pending && q.expiresAt.getTime() <= nowMs);
       stale.forEach((q) => (q.status = QUESTION_STATUS.expired));
-      return { lost: 0, failed: 0, expired: expired.length, questionsExpired: stale.length, purged: 0 };
+      return { lost: 0, failed: 0, timedOut: late.length, expired: expired.length, questionsExpired: stale.length, purged: 0 };
     },
   };
   return api;

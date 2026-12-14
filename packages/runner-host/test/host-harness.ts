@@ -50,9 +50,14 @@ type Opts = RunnerHostOptions<Kind, X, Host, Grant, Env>;
 // readsFiles: sin `fsRead: false` (el daemon no necesita toolset.fs_read para obedecerlo).
 export const toolset = (platformTools: string[], readsFiles = false): ToolsetV1 => ({ v: 1, shell: 'none', fsWrite: false, memory: false, web: false, vcsPush: false, ...(readsFiles ? {} : { fsRead: false as const }), grants: [], platformTools });
 
+export const SEGMENT_TIMEOUT_MS = 300_000;
+export const segmentPolicy =
+  (timeoutMs: number): HostPolicy<Kind, X, Host>['segment'] =>
+  (run) => ({ profile: 'read', isolation: 'worktree', model: 'sonnet', toolset: toolset(['ask_user', 'get_answer']), timeoutMs, host: { attempt: run.segment! } });
+
 export const policy: HostPolicy<Kind, X, Host> = {
   machine: (m) => (m.confirmedAt ? MACHINE_STATE.ok : MACHINE_STATE.pending),
-  segment: (run) => ({ profile: 'read', isolation: 'worktree', model: 'sonnet', toolset: toolset(['ask_user', 'get_answer']), timeoutMs: 300_000, host: { attempt: run.segment! } }),
+  segment: segmentPolicy(SEGMENT_TIMEOUT_MS),
 };
 
 export const prompts: PromptComposer<Kind, X, Host> = {
@@ -195,7 +200,7 @@ export const announce = (over: { features?: string[]; machineId?: string; replac
 });
 
 export interface ClaimBody {
-  run: { id: string; segment: number; prompt: string; session?: { handle: string }; mcpServers: { name: string; url: string; token: string }[] } | null;
+  run: { id: string; segment: number; prompt: string; session?: { handle: string }; mcpServers: { name: string; url: string; token: string; expiresAt: number }[] } | null;
   runner: { id: string; name: string | null; paused: boolean };
   state?: string;
 }

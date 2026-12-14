@@ -96,7 +96,9 @@ export const RUN_PUBLIC_ID_BYTES = 12;
 export const RUN_HEARTBEAT_INTERVAL_MS = 20_000;
 export const RUN_HEARTBEAT_TIMEOUT_MS = 3 * 60_000;
 export const RUN_LOST_TO_FAILED_MS = 30 * 60_000;
-export const RUN_TOKEN_TTL_MS = 24 * 60 * 60_000;
+// lo que el kit espera, pasado el timeout del segmento, al informe del daemon (que corta el suyo) antes de cerrarlo él;
+// el token per-run vive por defecto timeout + esto.
+export const RUN_SEGMENT_GRACE_MS = 60_000;
 export const QUESTION_TTL_MS = 24 * 60 * 60_000;
 export const RUN_SWEEP_INTERVAL_MS = 60_000;
 // runs cerrados más viejos que esto se purgan (salvo RunHooks.retainedRuns): los 180 días de duckhunt.
@@ -132,4 +134,5 @@ export const RH_CLOSE_REASON = {
   lost: 'runner perdido: sin latido y sin reaparición',
   unclaimed: 'ningún runner reclamó el run antes de caducar',
   questionExpired: 'la pregunta del agente caducó sin respuesta',
+  timeout: 'el segmento superó su tiempo máximo sin informe del runner',
 } as const;

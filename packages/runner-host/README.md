@@ -38,6 +38,11 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
   un segmento superado o de un run cerrado es 409 (el daemon deja de subir).
 - un run `lost` sigue siendo de su máquina: su latido lo reabre, su informe lo cierra y su token per-run vale hasta que
   el barrido lo pasa a failed (`RUN_LOST_TO_FAILED_MS`).
+- el timeout del segmento es del kit: el claim guarda `deadlineAt` (claimedAt + `timeoutMs`) y, pasada la gracia para
+  el informe del daemon (`RUN_SEGMENT_GRACE_MS`, 1 min), el latido responde cancel (`closed`), el barrido lo cierra
+  aunque lata (`timedOut`) y `principal()` rechaza su token: failed con `RH_CLOSE_REASON.timeout` (y `onRunFailed`).
+  el token per-run vive por defecto `timeoutMs` + la gracia (`mcp.ttlMs` lo cambia). `segmentOverdue(run, nowMs)` es
+  la misma regla para las tools de la app. `deadline_at` es columna nueva: la app la migra (duckhunt, en D3).
 - lo de la app que no viaja (`host` del segmento) y los adjuntos que viajaron viven en memoria: tras un reinicio
   `onResult` recibe `host` undefined y la bajada de un adjunto de ese segmento es 404.
 

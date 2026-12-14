@@ -1,5 +1,5 @@
-// createRunnerHost fuera del cable: el barrido (lost, failed, caducidades, retención), las preguntas por las tools mcp
-// del kit con el token per-run, principal() y las apis de la app.
+// createRunnerHost fuera del cable: el barrido (lost, failed, timeout del segmento, caducidades, retención), las
+// preguntas por las tools mcp del kit con el token per-run, principal() y las apis de la app.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { eq } from 'drizzle-orm';
@@ -12,23 +12,25 @@ import {
   RUN_HEARTBEAT_TIMEOUT_MS,
   RUN_LOST_TO_FAILED_MS,
   RUN_RETENTION_MS,
+  RUN_SEGMENT_GRACE_MS,
   RUN_STATUS,
   RUNNER_HOST_TOOL,
 } from '../src/index.js';
-import { BASE, claim, harness, machine, rhTables, runToken, type Principal } from './host-harness.js';
+import { BASE, claim, harness, machine, policy, rhTables, runToken, SEGMENT_TIMEOUT_MS, segmentPolicy, type Principal } from './host-harness.js';
 
 const MINUTE = 60_000;
 const text = (r: { body: { result?: { content: { text: string }[] } } | null }) => JSON.parse(r.body?.result?.content[0]?.text ?? 'null') as Record<string, unknown>;
 
 test('barrido: sin latido → lost (el token vale y el latido lo reabre); lost demasiado → failed y revocado', async () => {
   const failed: number[] = [];
-  const h = harness({ hooks: { onRunFailed: (run) => (failed.push(run.id), null) } });
+  // un timeout que los latidos de esta prueba no alcanzan (el suyo tiene la suya).
+  const h = harness({ policy: { ...policy, segment: segmentPolicy(2 * RUN_LOST_TO_FAILED_MS) }, hooks: { onRunFailed: (run) => (failed.push(run.id), null) } });
   const a = await machine(h, h.userA);
   const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
   const got = await claim(h, a);
   const token = runToken(got);
   h.clock.t += RUN_HEARTBEAT_TIMEOUT_MS + MINUTE;
-  assert.deepEqual(h.host.sweep(), { lost: 1, failed: 0, expired: 0, questionsExpired: 0, purged: 0 });
+  assert.deepEqual(h.host.sweep(), { lost: 1, failed: 0, timedOut: 0, expired: 0, questionsExpired: 0, purged: 0 });
   assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.lost);
   assert.equal((await h.rpc(token, 'tools/list')).status, 200, 'un run lost sigue siendo de su máquina');
   assert.deepEqual(await (await h.v0(`/runs/${run.publicId}/lease`, a.bearer, { segment: 1 })).json(), { cancel: false });
@@ -42,6 +44,79 @@ test('barrido: sin latido → lost (el token vale y el latido lo reabre); lost d
   assert.deepEqual(failed, [run.id]);
   assert.equal((await h.rpc(token, 'tools/list')).status, 401);
   assert.notEqual(h.db.select().from(rhTables.segments).where(eq(rhTables.segments.runId, run.id)).get()?.endedAt, null);
+});
+
+test('timeout del segmento: pasada la gracia, el latido cancela (closed), el run sale failed y su token per-run no vale; el barrido cierra el que no lata', async () => {
+  const failed: (string | null)[] = [];
+  const h = harness({ hooks: { onRunFailed: (run) => (failed.push(run.error), null) } });
+  const a = await machine(h, h.userA);
+  const lease = async (publicId: string) => (await h.v0(`/runs/${publicId}/lease`, a.bearer, { segment: 1 })).json();
+  const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  const claimedAt = h.clock.t;
+  const issued = Date.now();
+  const got = await claim(h, a);
+  const token = runToken(got);
+  assert.equal(h.host.runs.get(h.userA, run.id)?.deadlineAt?.getTime(), claimedAt + SEGMENT_TIMEOUT_MS);
+  // oauth-as acuña con su reloj (el de verdad).
+  const ttl = (got.run?.mcpServers[0]?.expiresAt ?? 0) - SEGMENT_TIMEOUT_MS - RUN_SEGMENT_GRACE_MS;
+  assert.ok(ttl >= issued && ttl <= Date.now(), 'el token vive lo que el segmento, no 24 h');
+
+  h.clock.t = claimedAt + SEGMENT_TIMEOUT_MS + RUN_SEGMENT_GRACE_MS;
+  assert.deepEqual(await lease(run.publicId), { cancel: false }, 'en la gracia el daemon aún informa del suyo');
+  assert.equal((await h.rpc(token, 'tools/list')).status, 200);
+  h.clock.t += 1;
+  // oauth-as mira su reloj (el de verdad): el 401 es de principal().
+  assert.equal((await h.rpc(token, 'tools/list')).status, 401);
+  assert.deepEqual(await lease(run.publicId), { cancel: true, reason: 'closed' });
+  const closed = h.host.runs.get(h.userA, run.id)!;
+  assert.deepEqual([closed.status, closed.error], [RUN_STATUS.failed, RH_CLOSE_REASON.timeout]);
+  assert.deepEqual(failed, [RH_CLOSE_REASON.timeout], 'onRunFailed puede re-encolarlo');
+  assert.notEqual(h.db.select().from(rhTables.segments).where(eq(rhTables.segments.runId, run.id)).get()?.endedAt, null);
+  assert.deepEqual(await lease(run.publicId), { cancel: true, reason: 'closed' });
+
+  // el barrido: uno que dejó de latir (lost) y uno que late, los dos pasados de tiempo.
+  const quiet = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  const start = h.clock.t;
+  const quietToken = runToken(await claim(h, a));
+  h.clock.t += RUN_HEARTBEAT_TIMEOUT_MS + MINUTE;
+  assert.equal(h.host.sweep().lost, 1);
+  h.clock.t = start + SEGMENT_TIMEOUT_MS + RUN_SEGMENT_GRACE_MS;
+  assert.equal(h.host.sweep().timedOut, 0, 'en la gracia no');
+  h.clock.t += 1;
+  assert.deepEqual(h.host.sweep(), { lost: 0, failed: 0, timedOut: 1, expired: 0, questionsExpired: 0, purged: 0 });
+  assert.equal(h.host.runs.get(h.userA, quiet.id)?.error, RH_CLOSE_REASON.timeout);
+  assert.equal((await h.rpc(quietToken, 'tools/list')).status, 401);
+  const beating = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  await claim(h, a);
+  h.clock.t += SEGMENT_TIMEOUT_MS;
+  assert.deepEqual(await lease(beating.publicId), { cancel: false });
+  h.clock.t += RUN_SEGMENT_GRACE_MS + 1;
+  assert.equal(h.host.sweep().timedOut, 1, 'aunque lata: el daemon no lo cortó');
+  assert.equal(h.host.runs.get(h.userA, beating.id)?.status, RUN_STATUS.failed);
+});
+
+test('timeout del segmento: un ttlMs explícito más largo no alarga el segmento; el re-encolado por onRunFailed estrena plazo', async () => {
+  const LONG_TTL_MS = 10 * SEGMENT_TIMEOUT_MS;
+  const h = harness({
+    mcp: { serverName: 'app', audience: 'mcp', url: () => `${BASE}/mcp`, scope: 'run', ttlMs: LONG_TTL_MS },
+    hooks: { onRunFailed: (run) => (run.segment === 1 ? { run, note: 'otra vez' } : null) },
+  });
+  const a = await machine(h, h.userA);
+  const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  const issued = Date.now();
+  const got = await claim(h, a);
+  const ttl = (got.run?.mcpServers[0]?.expiresAt ?? 0) - LONG_TTL_MS;
+  assert.ok(ttl >= issued && ttl <= Date.now());
+  h.clock.t += SEGMENT_TIMEOUT_MS + RUN_SEGMENT_GRACE_MS + 1;
+  assert.equal((await h.rpc(runToken(got), 'tools/list')).status, 401);
+  assert.equal(h.host.sweep().timedOut, 1);
+  assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.queued);
+  const again = h.clock.t;
+  const second = await claim(h, a);
+  assert.equal(second.run?.segment, 2);
+  assert.equal(h.host.runs.get(h.userA, run.id)?.deadlineAt?.getTime(), again + SEGMENT_TIMEOUT_MS);
+  assert.equal(h.host.sweep().timedOut, 0, 'el plazo del segmento anterior no cuenta');
+  assert.equal((await h.rpc(runToken(second), 'tools/list')).status, 200);
 });
 
 test('barrido: cola caducada con explainUnclaimed, pregunta caducada que cancela el run que esperaba y retención', async () => {
