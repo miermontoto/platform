@@ -32,3 +32,19 @@ export interface PreparedImage {
   // de `bytes`, en hex.
   sha256: string;
 }
+
+export interface BlobStoreOptions {
+  root: string;
+}
+
+export interface BlobStore {
+  /** guarda los bytes y devuelve su sha256; si ya estaban, no escribe nada. */
+  put(bytes: Uint8Array): Promise<string>;
+  /** los bytes del blob o null si no existe. */
+  get(sha256: string): Promise<Buffer | null>;
+  has(sha256: string): Promise<boolean>;
+  /** true si existía. */
+  delete(sha256: string): Promise<boolean>;
+  /** todos los sha256 guardados, para que la app barra los que no cita ninguna fila. */
+  list(): AsyncIterable<string>;
+}
