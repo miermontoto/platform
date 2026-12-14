@@ -125,7 +125,7 @@ export function parseWebp(bytes: Buffer): ParsedImage {
   if (first.fourcc !== CHUNK.vp8 && first.fourcc !== CHUNK.vp8l && first.fourcc !== CHUNK.vp8x) throw malformed(MIME, `first chunk is ${first.fourcc.trim()}`);
   const { width, height } = first.fourcc === CHUNK.vp8x ? extendedDimensions(bytes, chunks, first) : bitstreamDimensions(bytes, first);
   if (width === 0 || height === 0) throw malformed(MIME, `bitstream is ${width}×${height}`);
-  return { width, height, strip: () => stripWebp(bytes, chunks) };
+  return { width, height, parts: [{ width, height }], strip: () => stripWebp(bytes, chunks) };
 }
 
 function stripWebp(bytes: Buffer, chunks: readonly WebpChunk[]): Buffer {

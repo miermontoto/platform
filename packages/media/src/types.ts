@@ -7,6 +7,9 @@ export interface ImageDimensions {
 
 /** una imagen recorrida entera: las dimensiones que se ven y sus bytes sin metadatos (perezosos: tras el tope). */
 export interface ParsedImage extends ImageDimensions {
+  // cada rectángulo que el decodificador decodifica aparte (la imagen, las teselas y el alfa de una rejilla heif):
+  // cada uno pasa el mismo tope que la imagen.
+  parts: readonly ImageDimensions[];
   strip(): Buffer;
 }
 

@@ -277,6 +277,7 @@ export function parseJpeg(bytes: Buffer): ParsedImage {
   return {
     width: transposed ? height : width,
     height: transposed ? width : height,
+    parts: [{ width, height }],
     strip: () => stripJpeg(bytes, pieces, orientation),
   };
 }

@@ -20,7 +20,8 @@ por orden: `too_large` (> maxBytes, antes de mirar nada) → tipo por la firma (
 conocida; el nombre y el tipo declarado nunca cuentan) → `type_not_allowed` si no está en `allow` (con `err.mime`:
 heic, heif y avif se rechazan salvo que la app los admita) → la estructura recorrida entera sin decodificar
 (`malformed` si está truncada, una longitud miente o algo no se puede recorrer: fail closed) → `too_many_pixels` si un
-lado pasa de maxPx o ancho × alto de `MEDIA_MAX_PIXELS` (50 MP) → limpieza → sha256. todo rechazo es un `MediaError`
+lado pasa de maxPx o ancho × alto de `MEDIA_MAX_PIXELS` (50 MP), en la imagen o en cualquier pieza que se decodifique
+aparte (las teselas y el alfa de una rejilla heif) → limpieza → sha256. todo rechazo es un `MediaError`
 con un `code` estable (`MEDIA_ERROR`) para traducirlo; unas opciones absurdas son un `RangeError`. nunca muta la
 entrada. `width`/`height` son las que se ven (orientación exif o `irot` aplicadas).
 
@@ -41,6 +42,8 @@ lo que se quita y lo que se queda:
   se ponen a cero en su sitio: sus offsets los fija `iloc` y quitarlos movería todo. sin primario, con un item que se
   queda y no se localiza, uno fuera de un `mdat` o el `idat` o uno que se va y comparte bytes con uno que se queda:
   `malformed`. cajas de primer nivel fuera de ftyp, meta, mdat, free y skip (las secuencias, con `moov`) se rechazan.
+  la medida es la del primario: la salida de su `grid` (teselas iguales que la cubren sin filas ni columnas de más) o
+  su `ispe`; un derivado que no se sabe medir (`iovl`, `iden`, `tmap`) o una `ispe` corta: `malformed`.
 
 non-goals: decodificar (los píxeles no se tocan; un jpeg puede llevar lo que quiera en sus datos de entropía), svg, las
 secuencias heif y el número de frames de una animación (lo acota maxBytes).

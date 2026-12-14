@@ -120,6 +120,7 @@ export function parseGif(bytes: Buffer): ParsedImage {
   return {
     width,
     height,
+    parts: [{ width, height }],
     strip: () => Buffer.concat([bytes.subarray(0, headerEnd), ...blocks.filter((b) => keptBlock(bytes, b)).map((b) => bytes.subarray(b.start, b.end))]),
   };
 }

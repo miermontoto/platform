@@ -8,8 +8,10 @@
 // localizar; un item que no cae entero en un mdat o el idat; uno que se va y comparte bytes con uno que se queda
 // (ponerlo a cero rompería el otro); una caja de primer nivel fuera de TOP_LEVEL (moov de las secuencias, uuid con xmp).
 //
-// la medida es la caja que cubre todas las `ispe` (la rejilla, sus teselas, miniaturas y auxiliares), con ancho y alto
-// cruzados si un `irot` gira 90° o 270°.
+// la medida es la del primario: la salida de su `grid` (sus teselas, todas con la misma ispe, en filas × columnas que
+// la cubren) o la ispe de un item codificado (CODED_TYPES), con ancho y alto cruzados si su `irot` gira 90° o 270°.
+// cada tesela y el alfa van además en `parts`, para que prepareImage les aplique el mismo tope. un derivado que no se
+// sabe medir (iovl, iden, tmap…) o una ispe corta: malformed.
 
 import { malformed } from './errors.js';
 import type { ImageMime } from './constants.js';
@@ -27,6 +29,8 @@ const BOX = {
   meta: 'meta',
   mdat: 'mdat',
   pitm: 'pitm',
+  iinf: 'iinf',
+  infe: 'infe',
   iloc: 'iloc',
   iref: 'iref',
   idat: 'idat',
@@ -41,12 +45,27 @@ const TOP_LEVEL: ReadonlySet<string> = new Set([BOX.ftyp, BOX.meta, BOX.mdat, 'f
 const REF = { derived: 'dimg', auxiliary: 'auxl' } as const;
 // el auxC de un alfa (heif y la variante de hevc): esos auxiliares se quedan.
 const ALPHA_URNS: ReadonlySet<string> = new Set(['urn:mpeg:mpegB:cicp:systems:auxiliary:alpha', 'urn:mpeg:hevc:2015:auxid:1']);
+// imágenes codificadas, que se miden por su ispe; de los derivados solo se sabe medir `grid`.
+const CODED_TYPES: ReadonlySet<string> = new Set(['av01', 'hvc1', 'avc1', 'vvc1', 'jpeg', 'j2k1', 'unci']);
+const GRID_TYPE = 'grid';
+// datos de un grid: versión (0), flags (bit 0: campos de 32 bits), filas-1, columnas-1, ancho y alto de salida.
+const GRID_VERSION = 0;
+const GRID_WIDE_FLAG = 0x01;
+const GRID_FLAGS_AT = 1;
+const GRID_ROWS_AT = 2;
+const GRID_COLUMNS_AT = 3;
+const GRID_SIZE_AT = 4;
 // ispe (full box): ancho y alto u32.
 const ISPE_WIDTH_AT = FULL_BOX_BYTES;
 const ISPE_HEIGHT_AT = FULL_BOX_BYTES + 4;
 const ISPE_BYTES = FULL_BOX_BYTES + 8;
 // irot: el ángulo en los 2 bits bajos (×90°); 1 y 3 cruzan ancho y alto.
 const IROT_TRANSPOSED_BIT = 0x01;
+// infe v2: item_ID u16, protección u16, item_type; v3: item_ID u32. las versiones 0 y 1 no tienen tipo.
+const INFE_MIN_VERSION = 2;
+const INFE_V3 = 3;
+const INFE_PROTECTION_BYTES = 2;
+const TYPE_BYTES = 4;
 // iloc: versiones 0..2; tamaños de campo de 0, 4 u 8 bytes.
 const ILOC_MAX_VERSION = 2;
 const ILOC_FIELD_SIZES: ReadonlySet<number> = new Set([0, 4, 8]);
@@ -109,16 +128,23 @@ function fullBoxPayload(box: Box, mime: ImageMime, min: number): number {
   return box.dataStart + FULL_BOX_BYTES;
 }
 
-function dimensions(bytes: Buffer, mime: ImageMime, props: readonly Box[]): ImageDimensions {
-  const sizes = props
-    .filter((p) => p.type === BOX.ispe && p.end - p.dataStart >= ISPE_BYTES)
-    .map((p) => ({ width: bytes.readUInt32BE(p.dataStart + ISPE_WIDTH_AT), height: bytes.readUInt32BE(p.dataStart + ISPE_HEIGHT_AT) }))
-    .filter((d) => d.width > 0 && d.height > 0);
-  if (sizes.length === 0) throw malformed(mime, 'no image spatial extents (ispe)');
-  const width = sizes.reduce((w, d) => Math.max(w, d.width), 0);
-  const height = sizes.reduce((h, d) => Math.max(h, d.height), 0);
-  const transposed = props.some((p) => p.type === BOX.irot && p.end > p.dataStart && (bytes[p.dataStart]! & IROT_TRANSPOSED_BIT) !== 0);
-  return transposed ? { width: height, height: width } : { width, height };
+// el tipo de cada item según iinf (null = infe v0/v1, sin tipo).
+function itemTypes(bytes: Buffer, mime: ImageMime, iinf: Box | undefined): Map<number, string | null> {
+  const types = new Map<number, string | null>();
+  if (!iinf) return types;
+  const countBytes = bytes[iinf.dataStart] === 0 ? U16_BYTES : U32_BYTES;
+  isoBoxes(bytes, mime, fullBoxPayload(iinf, mime, countBytes) + countBytes, iinf.end)
+    .filter((b) => b.type === BOX.infe)
+    .forEach((e) => {
+      const version = bytes[e.dataStart] ?? 0;
+      const idBytes = version >= INFE_V3 ? U32_BYTES : U16_BYTES;
+      const at = fullBoxPayload(e, mime, version >= INFE_MIN_VERSION ? idBytes + INFE_PROTECTION_BYTES + TYPE_BYTES : U16_BYTES);
+      const id = bytes.readUIntBE(at, idBytes);
+      if (types.has(id)) throw malformed(mime, `item ${id} listed twice in iinf`);
+      const typeAt = at + idBytes + INFE_PROTECTION_BYTES;
+      types.set(id, version >= INFE_MIN_VERSION ? bytes.toString('latin1', typeAt, typeAt + TYPE_BYTES) : null);
+    });
+  return types;
 }
 
 // el id del item primario (pitm v0: u16; v1: u32).
@@ -281,7 +307,12 @@ function sharesBytes(kept: readonly Range[], dropped: readonly Range[]): boolean
   return seen.clash;
 }
 
-/** ftyp primero, un meta con primario y al menos una ispe; la limpieza pone a cero los datos de los items que se van. */
+interface Measure {
+  size: ImageDimensions;
+  parts: ImageDimensions[];
+}
+
+/** ftyp primero, un meta con un primario medible; la limpieza pone a cero los datos de los items que se van. */
 export function parseIsoBmff(mime: ImageMime): (bytes: Buffer) => ParsedImage {
   return (bytes) => {
     const top = isoBoxes(bytes, mime, 0, bytes.length);
@@ -294,21 +325,67 @@ export function parseIsoBmff(mime: ImageMime): (bytes: Buffer) => ParsedImage {
     const one = (type: string): Box | undefined => single(children, type, mime);
     const iprp = childrenOf(bytes, mime, one(BOX.iprp));
     const props = childrenOf(bytes, mime, single(iprp, BOX.ipco, mime));
-    const { width, height } = dimensions(bytes, mime, props);
+    // una ispe corta se rechaza aunque sea de un item que se va: nunca se ignora una medida.
+    if (props.some((p) => p.type === BOX.ispe && p.end - p.dataStart < ISPE_BYTES)) throw malformed(mime, 'short ispe');
     const properties = itemProperties(bytes, mime, props, single(iprp, BOX.ipma, mime));
+    const propsOf = (id: number, type: string): Box[] => (properties.get(id) ?? []).filter((p) => p.type === type);
     // cada auxC se lee una vez, aunque lo compartan mil items.
     const alphaProps = new Set(props.filter((p) => p.type === BOX.auxC && ALPHA_URNS.has(auxType(bytes, mime, p))));
     const isAlpha = (id: number): boolean => (properties.get(id) ?? []).some((p) => alphaProps.has(p));
-    const kept = keptItems(primaryItem(bytes, mime, one(BOX.pitm)), itemReferences(bytes, mime, one(BOX.iref)), isAlpha);
+    const primary = primaryItem(bytes, mime, one(BOX.pitm));
+    const refs = itemReferences(bytes, mime, one(BOX.iref));
+    const kept = keptItems(primary, refs, isAlpha);
     const locations = itemLocations(bytes, mime, one(BOX.iloc), { mdats: top.filter((b) => b.type === BOX.mdat), idat: one(BOX.idat) });
     const missing = [...kept].find((id) => (locations.get(id)?.length ?? 0) === 0);
     if (missing !== undefined) throw malformed(mime, `item ${missing} is kept but its data cannot be located`);
     const keptRanges = [...kept].flatMap((id) => locations.get(id)!);
     const dropped = [...locations].filter(([id]) => !kept.has(id)).flatMap(([, ranges]) => ranges);
     if (sharesBytes(keptRanges, dropped)) throw malformed(mime, 'a dropped item shares bytes with a kept one');
+
+    const types = itemTypes(bytes, mime, one(BOX.iinf));
+    const ispeOf = (id: number): ImageDimensions => {
+      const found = propsOf(id, BOX.ispe);
+      if (found.length !== 1) throw malformed(mime, `item ${id} has ${found.length} ispe`);
+      const size = { width: bytes.readUInt32BE(found[0]!.dataStart + ISPE_WIDTH_AT), height: bytes.readUInt32BE(found[0]!.dataStart + ISPE_HEIGHT_AT) };
+      if (size.width === 0 || size.height === 0) throw malformed(mime, `item ${id} ispe is ${size.width}×${size.height}`);
+      return size;
+    };
+    const coded = (id: number): Measure => {
+      if (!CODED_TYPES.has(types.get(id) ?? '') || refs.derived.has(id)) throw malformed(mime, `item ${id} (${types.get(id)}) cannot be measured`);
+      const size = ispeOf(id);
+      return { size, parts: [size] };
+    };
+    // un grid: su salida, y teselas codificadas iguales que la cubren entera.
+    const grid = (id: number): Measure => {
+      const data = Buffer.concat(locations.get(id)!.map(([from, to]) => bytes.subarray(from, to)));
+      const fieldBytes = (data[GRID_FLAGS_AT]! & GRID_WIDE_FLAG) !== 0 ? U32_BYTES : U16_BYTES;
+      if (data[0] !== GRID_VERSION || data.length !== GRID_SIZE_AT + 2 * fieldBytes) throw malformed(mime, `grid ${id} descriptor`);
+      const rows = data[GRID_ROWS_AT]! + 1;
+      const columns = data[GRID_COLUMNS_AT]! + 1;
+      const size = { width: data.readUIntBE(GRID_SIZE_AT, fieldBytes), height: data.readUIntBE(GRID_SIZE_AT + fieldBytes, fieldBytes) };
+      const tiles = (refs.derived.get(id) ?? []).map((t) => coded(t).size);
+      const tile = tiles[0];
+      if (tiles.length !== rows * columns || !tile) throw malformed(mime, `grid ${id} has ${tiles.length} tiles for ${rows}×${columns}`);
+      if (tiles.some((t) => t.width !== tile.width || t.height !== tile.height)) throw malformed(mime, `grid ${id} tiles differ in size`);
+      // cubren la salida, y ninguna fila o columna cae entera fuera (solo costaría decodificarla).
+      const covers = (out: number, n: number, side: number): boolean => side * n >= out && side * (n - 1) < out;
+      if (size.width === 0 || size.height === 0 || !covers(size.width, columns, tile.width) || !covers(size.height, rows, tile.height)) {
+        throw malformed(mime, `grid ${id} output ${size.width}×${size.height} does not match ${rows}×${columns} tiles of ${tile.width}×${tile.height}`);
+      }
+      return { size, parts: tiles };
+    };
+    const measure = (id: number): Measure => (types.get(id) === GRID_TYPE ? grid(id) : coded(id));
+
+    const image = measure(primary);
+    // cada alfa una vez, aunque mil auxl lo repitan.
+    const alphas = [...new Set(refs.auxiliary.filter((r) => r.to.includes(primary) && isAlpha(r.from)).map((r) => r.from))].map(measure);
+    const rotation = propsOf(primary, BOX.irot);
+    if (rotation.length > 1 || rotation.some((r) => r.end <= r.dataStart)) throw malformed(mime, 'irot of the primary item');
+    const transposed = rotation.some((r) => (bytes[r.dataStart]! & IROT_TRANSPOSED_BIT) !== 0);
     return {
-      width,
-      height,
+      width: transposed ? image.size.height : image.size.width,
+      height: transposed ? image.size.width : image.size.height,
+      parts: [...image.parts, ...alphas.flatMap((a) => a.parts)],
       strip: () => dropped.reduce((out, [from, to]) => out.fill(0, from, to), Buffer.from(bytes)),
     };
   };

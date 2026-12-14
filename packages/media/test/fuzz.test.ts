@@ -6,11 +6,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { IMAGE_MIME, MEDIA_ERROR, MediaError, prepareImage, type MediaErrorCode, type PreparedImage } from '../src/index.js';
 import {
+  ALPHA_URN,
   ascii,
+  auxC,
   box,
   fullBox,
   gifImage,
+  gridData,
+  heifFile,
+  heifGrid,
   heifImage,
+  ispe,
   jpegImage,
   jpegSegment,
   pngChunk,
@@ -53,6 +59,7 @@ const BASES: [string, Buffer][] = [
   ['gif', gifImage(8, 8).subarray(0, gifImage(8, 8).lastIndexOf(0x3b) + 1)],
   ['avif', heifImage()],
   ['heif idat', heifImage({ brand: 'mif1', idat: true })],
+  ['heic rejilla', heifGrid({ rows: 2, columns: 2, tile: [32, 32], output: [60, 60] })],
 ];
 
 test('las bases son válidas y cada prefijo estricto se rechaza tipado (malformed, o unsupported_type sin firma)', TIMEOUT, () => {
@@ -164,6 +171,36 @@ test('longitudes que mienten: heif/avif (cajas, iloc, iinf) y cajas que no se ad
   });
 });
 
+test('heif: medidas que no cuadran o no se saben tomar: malformed, nunca se ignoran', TIMEOUT, () => {
+  const single = (type: string, props: Buffer[], extra: Parameters<typeof heifFile>[0]['items'] = [], refs: Parameters<typeof heifFile>[0]['refs'] = []): Buffer =>
+    heifFile({ primary: 1, items: [{ id: 1, type, data: ascii('primario'), props }, ...extra], refs });
+  const shortIspe = fullBox('ispe', 0, u32be(640));
+  const tiles = (n: number, size: (i: number) => [number, number] = () => [64, 64]): Parameters<typeof heifFile>[0]['items'] =>
+    Array.from({ length: n }, (_, i) => ({ id: 100 + i, type: 'hvc1', data: ascii(`tesela-${i}`), props: [ispe(...size(i))] }));
+  const grid = (data: Buffer, items: Parameters<typeof heifFile>[0]['items'], type = 'grid'): Buffer =>
+    heifFile({ primary: 1, items: [{ id: 1, type, data, inIdat: true, props: [ispe(128, 128)] }, ...items], refs: [{ type: 'dimg', from: 1, to: items.map((t) => t.id) }] });
+  const cases: [string, Buffer][] = [
+    ['ispe corta en el primario', single('av01', [shortIspe])],
+    ['ispe corta en una miniatura que se va', single('av01', [ispe(64, 64)], [{ id: 2, type: 'av01', data: ascii('mini'), props: [shortIspe] }], [{ type: 'thmb', from: 2, to: [1] }])],
+    ['primario sin ispe', single('av01', [])],
+    ['primario con dos ispe', single('av01', [ispe(64, 64), ispe(20_000, 20_000)])],
+    ['primario de 0×64', single('av01', [ispe(0, 64)])],
+    ['primario que no es imagen (Exif)', single('Exif', [ispe(64, 64)])],
+    ['rejilla de 60000² (32 bits) con 2×2 teselas de 64²', grid(gridData(2, 2, 60_000, 60_000, true), tiles(4))],
+    ['rejilla 2×2 con 3 teselas', grid(gridData(2, 2, 128, 128), tiles(3))],
+    ['rejilla con teselas de tamaños distintos', grid(gridData(2, 2, 128, 128), tiles(4, (i) => (i === 3 ? [32, 32] : [64, 64])))],
+    ['rejilla con un descriptor de 7 bytes', grid(gridData(2, 2, 128, 128).subarray(0, 7), tiles(4))],
+    ['rejilla versión 1', grid(Buffer.from([1, ...gridData(2, 2, 128, 128).subarray(1)]), tiles(4))],
+    ['rejilla de 0×128', grid(gridData(2, 2, 0, 128), tiles(4))],
+    ['rejilla de 64×128 con 2 columnas de 64 (una entera fuera)', grid(gridData(2, 2, 64, 128), tiles(4))],
+    ['rejilla cuya tesela es otra rejilla', grid(gridData(1, 1, 64, 64), [{ id: 100, type: 'grid', data: gridData(1, 1, 64, 64), props: [ispe(64, 64)] }])],
+    ['overlay (iovl), que no se sabe medir', grid(Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 128]), tiles(2), 'iovl')],
+    ['identidad (iden), que no se sabe medir', grid(Buffer.alloc(1), tiles(1), 'iden')],
+    ['dos irot en el primario', single('av01', [ispe(64, 32), box('irot', Buffer.from([1])), box('irot', Buffer.from([0]))])],
+  ];
+  cases.forEach(([what, bytes]) => rejects(bytes, MEDIA_ERROR.malformed, what));
+});
+
 test('dimensiones enormes en ficheros diminutos: too_many_pixels sin decodificar nada', TIMEOUT, () => {
   const gif = gifImage(1, 1, { metadata: false });
   const frame = gif.lastIndexOf(0x2c);
@@ -175,7 +212,21 @@ test('dimensiones enormes en ficheros diminutos: too_many_pixels sin decodificar
     ['webp VP8X 10×10 con un VP8 de 16383²', webpExtended(10, 10, { frame: [16_383, 16_383] })],
     ['webp lossless 16384² (lados bajo maxPx, 268 MP)', webpLossless(16_384, 16_384)],
     ['gif con un frame de 65535² en una pantalla de 1×1', patched(gif, frame + 5, (b) => (b.writeUInt16LE(65_535, 0), b.writeUInt16LE(65_535, 2)))],
-    ['avif con una ispe de 2^32-1', heifImage({ sizes: [[64, 64], [0xffff_ffff, 0xffff_ffff]] })],
+    ['avif con una ispe de 2^32-1', heifImage({ size: [0xffff_ffff, 0xffff_ffff] })],
+    ['heic: rejilla de 20000² con 2×2 teselas de 10000² (cada una 100 MP)', heifGrid({ rows: 2, columns: 2, tile: [10_000, 10_000], output: [20_000, 20_000] })],
+    ['heic: salida de 64×64 con una tesela de 30000²', heifGrid({ rows: 1, columns: 1, tile: [30_000, 30_000], output: [64, 64] })],
+    ['heic: salida de 7000² con una tesela de 7000×8000 (bajo maxPx, 56 MP)', heifGrid({ rows: 1, columns: 1, tile: [7000, 8000], output: [7000, 7000] })],
+    [
+      'avif de 64² con un alfa de 30000²',
+      heifFile({
+        primary: 1,
+        items: [
+          { id: 1, type: 'av01', data: ascii('primario'), props: [ispe(64, 64)] },
+          { id: 2, type: 'av01', data: ascii('alfa'), props: [ispe(30_000, 30_000), auxC(ALPHA_URN)] },
+        ],
+        refs: [{ type: 'auxl', from: 2, to: [1] }],
+      }),
+    ],
   ];
   cases.forEach(([what, bytes]) => {
     assert.ok(bytes.length < 1024, `${what}: diminuto`);

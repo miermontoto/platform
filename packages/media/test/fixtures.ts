@@ -267,8 +267,8 @@ export function heifFile(spec: HeifFile): Buffer {
 export interface HeifOptions {
   brand?: string;
   compatible?: string[];
-  // las ispe del primario.
-  sizes?: [number, number][];
+  // la ispe del primario.
+  size?: [number, number];
   irotAngle?: number;
   // items Exif (con gps) y mime (xmp) que describen al primario; con `idat`, el Exif va en el idat del meta.
   metadata?: boolean;
@@ -279,7 +279,8 @@ export interface HeifOptions {
 /** el heif de siempre: primario (id 1) y, con metadatos, Exif (2) y xmp (3) en ese orden de iloc (v0 sin idat). */
 export function heifImage(opts: HeifOptions = {}): Buffer {
   const meta = opts.metadata ?? true;
-  const props = [...(opts.sizes ?? [[640, 480]]).map(([w, h]) => ispe(w, h)), ...(opts.irotAngle !== undefined ? [irot(opts.irotAngle)] : [])];
+  const [width, height] = opts.size ?? [640, 480];
+  const props = [ispe(width, height), ...(opts.irotAngle !== undefined ? [irot(opts.irotAngle)] : [])];
   return heifFile({
     brand: opts.brand,
     compatible: opts.compatible,
@@ -295,6 +296,40 @@ export function heifImage(opts: HeifOptions = {}): Buffer {
     ],
     refs: meta ? [{ type: 'cdsc', from: 2, to: [1] }, { type: 'cdsc', from: 3, to: [1] }] : [],
     extraTop: opts.extraTop,
+  });
+}
+
+export interface HeifGridOptions {
+  rows: number;
+  columns: number;
+  tile: [number, number];
+  output: [number, number];
+  // campos de 32 bits en el grid.
+  wide?: boolean;
+  // tipo del primario (grid; iovl para un derivado que no se sabe medir).
+  type?: string;
+  irotAngle?: number;
+}
+
+/** heic cuyo primario (id 1) es un grid en idat con filas × columnas teselas hvc1 (ids 100…), referenciadas por dimg. */
+export function heifGrid(opts: HeifGridOptions): Buffer {
+  const ids = Array.from({ length: opts.rows * opts.columns }, (_, i) => 100 + i);
+  const [outputWidth, outputHeight] = opts.output;
+  return heifFile({
+    brand: 'heic',
+    compatible: ['mif1', 'heic'],
+    primary: 1,
+    items: [
+      {
+        id: 1,
+        type: opts.type ?? 'grid',
+        data: gridData(opts.rows, opts.columns, outputWidth, outputHeight, opts.wide),
+        inIdat: true,
+        props: [ispe(outputWidth, outputHeight), ...(opts.irotAngle !== undefined ? [irot(opts.irotAngle)] : [])],
+      },
+      ...ids.map((id) => ({ id, type: 'hvc1', data: Buffer.from(`tesela-${id}`, 'latin1'), props: [ispe(...opts.tile)] })),
+    ],
+    refs: [{ type: 'dimg', from: 1, to: ids }],
   });
 }
 

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { IMAGE_MIME, MEDIA_ERROR, MEDIA_MAX_PIXELS, MediaError, prepareImage, sniffImage, type ImageMime, type MediaErrorCode } from '../src/index.js';
-import { ftypOnly, gifImage, heifImage, jpegImage, pngImage, webpExtended, webpLossless, webpSimple } from './fixtures.js';
+import { ftypOnly, gifImage, heifGrid, heifImage, jpegImage, pngImage, webpExtended, webpLossless, webpSimple } from './fixtures.js';
 
 const ALL = Object.values(IMAGE_MIME);
 const PHOTOS: ImageMime[] = [IMAGE_MIME.jpeg, IMAGE_MIME.png, IMAGE_MIME.webp];
@@ -46,8 +46,10 @@ test('cada formato: su tipo real, las dimensiones de la cabecera y el sha256 de 
     [webpSimple(800, 600), IMAGE_MIME.webp, 800, 600],
     [webpLossless(16_383, 2), IMAGE_MIME.webp, 16_383, 2],
     [webpExtended(3000, 2000), IMAGE_MIME.webp, 3000, 2000],
-    [heifImage({ sizes: [[512, 512], [2048, 1536]] }), IMAGE_MIME.avif, 2048, 1536],
-    [heifImage({ brand: 'heic', compatible: ['mif1', 'heic'], sizes: [[4032, 3024]] }), IMAGE_MIME.heic, 4032, 3024],
+    [heifImage({ size: [2048, 1536] }), IMAGE_MIME.avif, 2048, 1536],
+    [heifImage({ brand: 'heic', compatible: ['mif1', 'heic'], size: [4032, 3024] }), IMAGE_MIME.heic, 4032, 3024],
+    [heifGrid({ rows: 6, columns: 8, tile: [512, 512], output: [4032, 3024] }), IMAGE_MIME.heic, 4032, 3024],
+    [heifGrid({ rows: 1, columns: 2, tile: [10_000, 10], output: [19_000, 10], wide: true }), IMAGE_MIME.heic, 19_000, 10],
   ];
   cases.forEach(([bytes, mime, width, height]) => {
     const out = prepareImage(bytes, OPTS);
@@ -63,8 +65,9 @@ test('orientación: jpeg 5..8 y heif irot 90°/270° cruzan ancho y alto; 1..4 y
   };
   [5, 6, 7, 8].forEach((o) => assert.deepEqual(dims(jpegImage(400, 300, { orientation: o })), [300, 400]));
   [1, 2, 3, 4].forEach((o) => assert.deepEqual(dims(jpegImage(400, 300, { orientation: o })), [400, 300]));
-  assert.deepEqual(dims(heifImage({ sizes: [[400, 300]], irotAngle: 1 })), [300, 400]);
-  assert.deepEqual(dims(heifImage({ sizes: [[400, 300]], irotAngle: 2 })), [400, 300]);
+  assert.deepEqual(dims(heifImage({ size: [400, 300], irotAngle: 1 })), [300, 400]);
+  assert.deepEqual(dims(heifImage({ size: [400, 300], irotAngle: 2 })), [400, 300]);
+  assert.deepEqual(dims(heifGrid({ rows: 1, columns: 2, tile: [200, 300], output: [400, 300], irotAngle: 3 })), [300, 400]);
 });
 
 test('allow: heic, heif y avif se rechazan (type_not_allowed, con el tipo) si la app admite solo jpeg, png y webp', () => {

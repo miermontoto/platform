@@ -76,6 +76,7 @@ export function parsePng(bytes: Buffer): ParsedImage {
   return {
     width,
     height,
+    parts: [{ width, height }],
     strip: () => Buffer.concat([bytes.subarray(0, SIGNATURE_BYTES), ...chunks.filter((c) => kept(c.type)).map((c) => bytes.subarray(c.start, c.end))]),
   };
 }
