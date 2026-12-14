@@ -36,6 +36,12 @@ export const CONSENT_MAX_PENDING = 1_000;
 export const CONSENT_MAX_PENDING_PER_CLIENT = 5;
 // vincular pide 1–2: sobra para recargas o una nat compartida, y una ip ocupa ≤ 120 de los 1000 consents vivos.
 export const AUTHORIZE_PER_IP_PER_HOUR = 60;
+// cada daemon canjea una vez al vincular y refresca su access una vez por hora (OAUTH_TTL_MS.access): sobra para una nat
+// con decenas de máquinas y frena a quien prueba codes o refresh a ciegas.
+export const TOKEN_PER_IP_PER_HOUR = 120;
+// cuerpo de register, token y la decisión: el dcr válido más grande (DCR_LIMITS) ronda 21 KiB; el resto, mucho menos.
+// van en la raíz, fuera del tope de /api de core-api: sin el suyo, un body chunked se leería entero.
+export const OAUTH_BODY_MAX_BYTES = 32 * 1024;
 
 // prefijos legibles para el escaneo de secretos; el resto son 32 bytes aleatorios.
 export const TOKEN_PREFIX = { client: 'ocl_', code: 'oac_', access: 'oat_', refresh: 'ort_' } as const;
@@ -68,6 +74,7 @@ export const HTTP = {
   unauthorized: 401,
   forbidden: 403,
   notFound: 404,
+  payloadTooLarge: 413,
   unsupportedMedia: 415,
   tooMany: 429,
 } as const;

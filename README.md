@@ -259,11 +259,15 @@ every('sweep oauth', HOUR_MS, oauth.sweep);
   `issueRunToken(subject, { runId, segment, audience, ttlMs })`, `revokeRun(runId)` y
   `revokeClient(userId, clientId)`.
 
-topes por ip: `registration.perIpPerHour` en el dcr y 60/h en `GET /oauth/authorize`, que crea
-consents sin sesión. la ip es `x-real-ip`, que nginx-proxy sobrescribe con `$remote_addr` (nunca
-`x-forwarded-for`: su primer salto lo pone el cliente); un ipv6 cuenta por su /64, que es lo mínimo
-que recibe un cliente, y un ipv4-mapped como su ipv4. una app sin un proxy delante que la sobrescriba
-debe pasar `clientIp(c)` (p. ej. la ip del socket).
+topes por ip: `registration.perIpPerHour` en el dcr, 60/h en `GET /oauth/authorize`, que crea
+consents sin sesión, y 120/h en `POST /oauth/token` (`TOKEN_PER_IP_PER_HOUR`), antes de leer el cuerpo. la
+ip es `x-real-ip`, que nginx-proxy sobrescribe con `$remote_addr` (nunca `x-forwarded-for`: su primer salto
+lo pone el cliente); un ipv6 cuenta por su /64, que es lo mínimo que recibe un cliente, y un ipv4-mapped
+como su ipv4: `rateLimitKey(ip)`, exportada para que los topes propios de una app agrupen igual. una app
+sin un proxy delante que la sobrescriba debe pasar `clientIp(c)` (p. ej. la ip del socket).
+
+oauth-as va en la raíz, fuera del tope de `/api` de core-api: register, token y la decisión ponen el suyo
+(`OAUTH_BODY_MAX_BYTES`, 32 KiB; el dcr válido más grande ronda 21 KiB), 413 `invalid_request`.
 
 los consents pendientes van en memoria, como mucho 5 por cliente dcr y 1000 en total, y nunca se
 rechaza uno nuevo: cae el más viejo del propio cliente o, con el total lleno, uno caducado o el más

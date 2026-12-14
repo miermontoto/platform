@@ -10,7 +10,9 @@ export {
   safeRedirectTarget,
   type RedirectPolicy,
 } from './redirects.js';
-export { OAUTH_PATH, OAUTH_TTL_MS, WELL_KNOWN_PATH } from './constants.js';
+export { OAUTH_BODY_MAX_BYTES, OAUTH_PATH, OAUTH_TTL_MS, TOKEN_PER_IP_PER_HOUR, WELL_KNOWN_PATH } from './constants.js';
+// la clave de los topes por ip (ipv6 por su /64, ipv4-mapped como su ipv4): la de las apps que ponen los suyos.
+export { rateLimitKey } from './rate-limit.js';
 export type {
   ConsentDetail,
   ConsentOptions,

@@ -2,7 +2,7 @@
 // y el helper con el que la pantalla de consent decide si navegar.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { rateLimitKey } from '../src/rate-limit.js';
+import { rateLimitKey } from '../src/index.js';
 import { safeRedirectTarget } from '../src/redirects.js';
 import { BASE, LOOPBACK, OOB, RUNNER_RESOURCE, createHarness, errorOf, register } from './helpers.js';
 
