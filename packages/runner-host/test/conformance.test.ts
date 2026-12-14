@@ -1,13 +1,17 @@
 // runConformance contra createRunnerHost servido en loopback, con dos perfiles: uno con la forma de jevi (minFeatures
-// con toolset.fs_read, adjuntos, una tool de la app fuera del scope del run) y uno con la de duckhunt (toolset_v1, sin
-// adjuntos). con RH_DAEMON_DIST (un duckhunt-runner construido) corre además el daemon de verdad.
+// con model y toolset.fs_read, adjuntos, una tool de la app fuera del scope del run) y uno con la de duckhunt
+// (toolset_v1, sin adjuntos). con RH_DAEMON_DIST (un duckhunt-runner construido) corre además el daemon de verdad; sin
+// él, uno de mentira comprueba lo que ve del `claude` falso.
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
 import { V0_ATTACHMENTS_DIR_TOKEN, V0_FEATURE } from '@platform/runner-protocol';
 import { MACHINE_STATE } from '../src/index.js';
-import { runConformance, type ConformanceDaemon, type ConformanceDriver, type ConformanceReport, type ConformanceUser } from '../src/testing/index.js';
+import { FAKE_CLAUDE_HELP_FLAGS, runConformance, type ConformanceDaemon, type ConformanceDriver, type ConformanceReport, type ConformanceUser } from '../src/testing/index.js';
 import { harness, MIN, policy, prompts, toolset, type Harness, type HarnessExtra, type Principal } from './host-harness.js';
 
 const DAEMON_DIST = process.env.RH_DAEMON_DIST;
@@ -67,8 +71,8 @@ test('conformidad, perfil jevi: adjuntos, scope del run y minFeatures con toolse
     },
     jeviExtra,
   );
-  // 0.49.0 no anuncia toolset.fs_read: con estos minFeatures, upgrade_required y nunca reclama.
-  const report = await conform(h, [...MIN, V0_FEATURE.attachments], DAEMON_DIST ? { dir: DAEMON_DIST, expect: 'idle', waitMs: 12_000 } : undefined);
+  // el claude falso lista --model: el daemon anuncia model y, con toolset.fs_read (0.39), reclama.
+  const report = await conform(h, [...MIN, V0_FEATURE.attachments], DAEMON_DIST ? { dir: DAEMON_DIST, expect: 'claims' } : undefined);
   assert.ok(report.ok, failures(report));
   assert.deepEqual(report.cases.filter((c) => c.skipped).map((c) => c.name), []);
 });
@@ -85,6 +89,39 @@ test('conformidad, perfil duckhunt: toolset_v1 sin adjuntos; con el daemon de ve
     report.cases.filter((c) => c.skipped).map((c) => c.name),
     ['mcp: una tool fuera del scope del run se deniega', 'adjuntos: solo la máquina del run baja el suyo'],
   );
+});
+
+test('conformidad, perfil que el daemon no cumple: con el daemon de verdad, no reclama', { skip: !DAEMON_DIST && 'sin RH_DAEMON_DIST' }, async () => {
+  const features = [...MIN, V0_FEATURE.resourcesBrowser];
+  const h = harness({ minFeatures: features }, { base: fromRequest });
+  const report = await conform(h, features, { dir: DAEMON_DIST!, expect: 'idle', waitMs: 12_000 });
+  assert.ok(report.ok, failures(report));
+});
+
+test('conformidad: una app sin las tools de preguntas del kit pasa el caso mcp con questionTools false; sin él, falla en ask_user', async () => {
+  const h = harness({}, { base: fromRequest, kitTools: false });
+  const without = await conform(h, MIN, undefined, { questionTools: false });
+  assert.ok(without.ok, failures(without));
+  const strict = await conform(h, MIN);
+  const failed = strict.cases.filter((c) => !c.ok);
+  assert.deepEqual(failed.map((c) => c.name), ['mcp: token per-run, uno sin run, uno ajeno y uno de otra audiencia']);
+  assert.match(failed[0]!.error ?? '', /ask_user/);
+});
+
+test('conformidad: el claude falso lista en --help los flags que el daemon pide para anunciar model y effort', async () => {
+  // un daemon de mentira que imprime lo que ve y sale: el caso falla con su salida.
+  const dir = mkdtempSync(join(tmpdir(), 'rh-fake-daemon-'));
+  try {
+    mkdirSync(join(dir, 'dist'));
+    writeFileSync(join(dir, 'dist', 'index.js'), "process.stdout.write(require('node:child_process').execFileSync('claude', ['--help']).toString());\n");
+    const h = harness({}, { base: fromRequest });
+    const report = await conform(h, MIN, { dir, expect: 'claims', waitMs: 5_000 });
+    const daemon = report.cases.find((c) => c.name.startsWith('daemon de verdad'));
+    assert.match(daemon?.error ?? '', /el daemon salió \(0\)/);
+    FAKE_CLAUDE_HELP_FLAGS.forEach((flag) => assert.match(daemon?.error ?? '', new RegExp(`(?<![\\w-])${flag}(?![\\w-])`), flag));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('conformidad: una política que deja reclamar a una máquina sin confirmar no pasa', async () => {

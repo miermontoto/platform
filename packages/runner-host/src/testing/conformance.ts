@@ -8,7 +8,8 @@
 // - un caso que falla no para los demás: el informe trae cada uno con su motivo.
 // - el daemon de verdad corre con un entorno hecho desde cero (HOME, XDG_*, DUCKHUNT_RUNNER_CONFIG/HOME en un tmp, PATH
 //   con solo un `claude` falso que falla): nunca lee la config de la persona, ni un token de claude, ni sale de
-//   loopback. se para con su pid exacto.
+//   loopback. se para con su pid exacto. el falso lista en --help --model y --effort (el daemon solo anuncia model y
+//   effort así) y los flags que exige un run con prompt: un perfil que los pide en minFeatures llega a reclamar.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -48,6 +49,8 @@ export interface ConformanceDriver {
   run(user: ConformanceUser, publicId: string): MaybePromise<{ status: string; segment: number | null } | null>;
   // una tool de la app que un token per-run no puede llamar; sin ella, ese caso se salta.
   deniedTool?: { name: string; arguments?: Record<string, unknown> };
+  // false: la app no registra las tools de preguntas del kit (ask_user, get_answer); el caso mcp corre sin sus pasos.
+  questionTools?: boolean;
 }
 
 /** un duckhunt-runner construido (`<dir>/dist/index.js`) y lo que debe hacer con el perfil de esta app. */
@@ -90,7 +93,9 @@ const DAEMON_STOP_MS = 10_000;
 const DAEMON_PLATFORM_ID = 'conformance';
 const DAEMON_CONFIG_VERSION = 2;
 const PKCE_BYTES = 32;
-const FAKE_CLAUDE = '#!/bin/sh\ncase "$1" in --version) echo "2.1.0 (Claude Code)";; --help) ;; *) echo "claude falso de la conformidad" >&2; exit 1;; esac\n';
+// model y effort (anunciados solo si --help los lista) y los que exige un run con prompt (PROMPT_REQUIRED_FLAGS del daemon).
+export const FAKE_CLAUDE_HELP_FLAGS = ['--model', '--effort', '--permission-mode', '--strict-mcp-config', '--disallowedTools', '--setting-sources'] as const;
+const FAKE_CLAUDE = `#!/bin/sh\ncase "$1" in --version) echo "2.1.0 (Claude Code)";; --help) printf '%s\\n' ${FAKE_CLAUDE_HELP_FLAGS.join(' ')};; *) echo "claude falso de la conformidad" >&2; exit 1;; esac\n`;
 const LIMIT_KEYS: (keyof V0Limits)[] = ['announceMax', 'eventBatchMax', 'eventBodyMaxChars', 'eventToolMaxChars', 'resultMaxChars', 'errorMaxChars', 'stderrTailMaxChars', 'requestBytesMax'];
 const RUN_ENDPOINTS = ['lease', 'events', 'result'];
 const ENDPOINT_PATH_RE = /^\/(?!\/)[A-Za-z0-9/_.{}-]*$/;
@@ -141,6 +146,7 @@ export async function runConformance(opts: ConformanceOptions): Promise<Conforma
   const served = opts.app ? await serve(opts.app) : null;
   const base = (served?.base ?? opts.baseUrl!).replace(/\/+$/, '');
   const { driver, features } = opts;
+  const questions = driver.questionTools !== false;
   const cases: ConformanceCase[] = [];
 
   const http = (url: string, init: RequestInit = {}) => fetch(url.startsWith('http') ? url : `${base}${url}`, { redirect: 'manual', ...init });
@@ -336,19 +342,21 @@ export async function runConformance(opts: ConformanceOptions): Promise<Conforma
         const { url, token } = mcpOf(got);
         check(new URL(url).origin === base, 'el mcp del run fuera del origen');
         check((await rpc(url, token, 'tools/list')).status === HTTP_STATUS.ok, 'el token per-run no lista');
-        const asked = await rpc(url, token, 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: { kind: 'yes_no', text: '¿conformidad?' } });
-        check(!asked.denied, `ask_user con su token: ${JSON.stringify(asked.result ?? asked.error ?? asked.status)}`);
-        const questionId = (JSON.parse(asked.result?.content?.[0]?.text ?? '{}') as Json).questionId;
+        const asked = questions ? await rpc(url, token, 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: { kind: 'yes_no', text: '¿conformidad?' } }) : null;
+        check(!asked?.denied, `ask_user con su token: ${JSON.stringify(asked?.result ?? asked?.error ?? asked?.status)}`);
+        const questionId = (JSON.parse(asked?.result?.content?.[0]?.text ?? '{}') as Json).questionId;
         check((await rpc(url, a.bearer, 'tools/list')).status === HTTP_STATUS.unauthorized, 'el bearer del daemon entra al mcp');
         // un cliente de la persona (sin run), si la app deja pedir la audiencia del mcp.
-        const person = await pair('a', new URL(url).href).catch(() => null);
+        const person = questions ? await pair('a', new URL(url).href).catch(() => null) : null;
         if (person) {
           check((await rpc(url, person.bearer, 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: { kind: 'yes_no', text: '¿sin run?' } })).denied, 'un token sin run pregunta');
           await driver.withdrawConsent('a', person.clientId);
         }
         const other = await claimRun(b, 'b');
-        const foreign = await rpc(mcpOf(other).url, mcpOf(other).token, 'tools/call', { name: RUNNER_HOST_TOOL.answer, arguments: { questionId } });
-        check(foreign.denied, 'el token de b lee una pregunta de a');
+        if (questions) {
+          const foreign = await rpc(mcpOf(other).url, mcpOf(other).token, 'tools/call', { name: RUNNER_HOST_TOOL.answer, arguments: { questionId } });
+          check(foreign.denied, 'el token de b lee una pregunta de a');
+        }
         await Promise.all([close(a, got), close(b, other)]);
         check((await rpc(url, token, 'tools/list')).status === HTTP_STATUS.unauthorized, 'el token per-run sigue vivo tras su result');
       } finally {

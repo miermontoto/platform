@@ -53,6 +53,8 @@ ya escuchando en `baseUrl`): discovery, dcr (un redirect `javascript:` es 400), 
 aislamiento entre usuarios, events y result idempotentes, el mcp con un token per-run, uno sin run, uno ajeno y uno de
 otra audiencia, el scope del run, adjuntos de otra máquina, el consent repetido de un cliente ya vinculado (vuelve a
 pending) y el consent retirado. lo de la app (su consent, crear un
-run, confirmar una máquina) lo hace su `ConformanceDriver`. con `daemon: { dir, expect }` corre además un
-duckhunt-runner construido, con un entorno aislado y un `claude` falso; en las pruebas de este paquete, con
-`RH_DAEMON_DIST=<dir del paquete>`.
+run, confirmar una máquina) lo hace su `ConformanceDriver`; una app sin las tools de preguntas del kit pasa
+`questionTools: false` y el caso mcp corre sin sus pasos. con `daemon: { dir, expect }` corre además un
+duckhunt-runner construido, con un entorno aislado y un `claude` falso que lista en `--help`
+`FAKE_CLAUDE_HELP_FLAGS` (con `--model` y `--effort`: un perfil que exige model llega a reclamar); en las pruebas de
+este paquete, con `RH_DAEMON_DIST=<dir del paquete>`.

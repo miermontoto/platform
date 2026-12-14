@@ -81,6 +81,8 @@ export interface HarnessExtra {
   base?: (c: Context) => string;
   // lo que la app hace además al aprobar un consent (el desvincular previo de jevi).
   onGrant?: (req: GrantRequest) => void;
+  // false: el mcp sin las tools de preguntas del kit (como jevi).
+  kitTools?: false;
 }
 
 export function harness(over: Partial<Opts> = {}, extra: HarnessExtra = {}) {
@@ -124,7 +126,7 @@ export function harness(over: Partial<Opts> = {}, extra: HarnessExtra = {}) {
   const mcp = createMcpEndpoint<Principal, Env>({
     name: 'app',
     version: '0.0.0',
-    tools: [...host.tools, ...(extra.tools ?? [])],
+    tools: [...(extra.kitTools === false ? [] : host.tools), ...(extra.tools ?? [])],
     allow: extra.allow ?? (() => true),
     authenticate: (c) => host.principal(c),
     resourceMetadataUrl: (c) => `${base(c)}/.well-known/oauth-protected-resource${MCP_PATH}`,
