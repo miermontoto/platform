@@ -1,7 +1,8 @@
 // gif: bloques (extensiones, frames y trailer) tras la cabecera y su tabla global, dimensiones y limpieza sin pérdida.
 // se quedan el control gráfico (GCE: tiempos y transparencia), el texto plano (es contenido que se pinta) y la
 // extensión de aplicación del bucle; comentarios, xmp y cualquier otra extensión fuera, igual que lo de tras el trailer.
-// la medida es la caja que cubre la pantalla lógica Y cada frame: chromium decodifica entero un frame mayor que ella.
+// la medida es la pantalla lógica; un frame que se sale de ella se rechaza (chromium lo decodificaría entero), y cada
+// uno va en `parts` para el tope de frames y de píxeles de la animación.
 
 import { IMAGE_MIME } from './constants.js';
 import { malformed } from './errors.js';
@@ -104,22 +105,26 @@ const keptBlock = (bytes: Buffer, b: GifBlock): boolean =>
   KEPT_LABELS.has(b.label!) ||
   (b.label === LABEL.application && LOOP_APP_IDS.has(bytes.toString('latin1', b.start + APP_ID_AT, b.start + APP_ID_AT + APP_ID_BYTES)));
 
-/** al menos un frame y el trailer; la caja que cubre la pantalla lógica y todos los frames. */
+/** al menos un frame y el trailer; la pantalla lógica, con cada frame dentro. */
 export function parseGif(bytes: Buffer): ParsedImage {
   const { headerEnd, blocks } = gifStructure(bytes);
+  const width = bytes.readUInt16LE(LSD_WIDTH_AT);
+  const height = bytes.readUInt16LE(LSD_HEIGHT_AT);
+  if (width === 0 || height === 0) throw malformed(MIME, `screen is ${width}×${height}`);
   const frames = blocks
     .filter((b) => b.kind === GIF_BLOCK.image)
-    .map((b) => ({
-      right: bytes.readUInt16LE(b.start + FRAME_LEFT_AT) + bytes.readUInt16LE(b.start + FRAME_WIDTH_AT),
-      bottom: bytes.readUInt16LE(b.start + FRAME_TOP_AT) + bytes.readUInt16LE(b.start + FRAME_HEIGHT_AT),
-    }));
+    .map((b) => {
+      const left = bytes.readUInt16LE(b.start + FRAME_LEFT_AT);
+      const top = bytes.readUInt16LE(b.start + FRAME_TOP_AT);
+      const frame = { width: bytes.readUInt16LE(b.start + FRAME_WIDTH_AT), height: bytes.readUInt16LE(b.start + FRAME_HEIGHT_AT) };
+      if (left + frame.width > width || top + frame.height > height) throw malformed(MIME, `frame at ${b.start} falls outside the ${width}×${height} screen`);
+      return frame;
+    });
   if (frames.length === 0) throw malformed(MIME, 'no frames');
-  const width = frames.reduce((w, f) => Math.max(w, f.right), bytes.readUInt16LE(LSD_WIDTH_AT));
-  const height = frames.reduce((h, f) => Math.max(h, f.bottom), bytes.readUInt16LE(LSD_HEIGHT_AT));
-  if (width === 0 || height === 0) throw malformed(MIME, `screen is ${width}×${height}`);
   return {
     width,
     height,
+    parts: frames,
     strip: () => Buffer.concat([bytes.subarray(0, headerEnd), ...blocks.filter((b) => keptBlock(bytes, b)).map((b) => bytes.subarray(b.start, b.end))]),
   };
 }

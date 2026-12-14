@@ -27,6 +27,10 @@ export type MediaErrorCode = (typeof MEDIA_ERROR)[keyof typeof MEDIA_ERROR];
 
 /** tope de ancho × alto contra bombas de descompresión, además del maxPx por lado de cada app. */
 export const MEDIA_MAX_PIXELS = 50_000_000;
+/** tope de frames de una animación (gif, webp, apng): cada uno es un decode. */
+export const MEDIA_MAX_FRAMES = 1000;
+/** tope de la suma de ancho × alto de todas las piezas que se decodifican (frames de una animación, teselas heif). */
+export const MEDIA_MAX_ANIMATION_PIXELS = 4 * MEDIA_MAX_PIXELS;
 
 /** nombre de un blob: sha256 en hex minúsculas (nunca una ruta). */
 export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;

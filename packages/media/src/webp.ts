@@ -1,6 +1,8 @@
 // webp: chunks dentro del RIFF, dimensiones (VP8, VP8L o el lienzo del VP8X) y limpieza sin pérdida. se quedan los
 // chunks que pinta un decodificador (KEPT: bitstream, alfa, animación y el perfil icc); EXIF, `XMP ` y cualquier otro
 // fuera, con el tamaño RIFF rehecho y los bits exif/xmp del VP8X apagados. lo que va tras el RIFF no se copia.
+// un ANMF se copia entero, así que dentro solo se admiten su alfa y su bitstream (otro chunk ahí se colaría). la medida
+// es el lienzo: una imagen fija lo llena exacta y cada frame cabe en él (como exige libwebp); si no, malformed.
 
 import { IMAGE_MIME } from './constants.js';
 import { malformed } from './errors.js';
@@ -47,6 +49,8 @@ const ANMF_WIDTH_AT = 6;
 const ANMF_HEIGHT_AT = 9;
 const ANMF_HEADER_BYTES = 16;
 const ANMF_OFFSET_SCALE = 2;
+const BITSTREAMS: ReadonlySet<string> = new Set([CHUNK.vp8, CHUNK.vp8l]);
+const FRAME_CHUNKS: ReadonlySet<string> = new Set([CHUNK.alph, CHUNK.vp8, CHUNK.vp8l]);
 
 export interface WebpChunk {
   fourcc: string;
@@ -57,25 +61,31 @@ export interface WebpChunk {
   size: number;
 }
 
+// chunks que cubren entero el tramo [start, end) (el RIFF o los datos de un ANMF); lanza si uno se sale.
+function chunksIn(bytes: Buffer, start: number, end: number): WebpChunk[] {
+  const chunks: WebpChunk[] = [];
+  let pos = start;
+  // cursor binario: cada chunk dice su tamaño (con relleno a par).
+  while (pos < end) {
+    if (chunks.length > MAX_CHUNKS) throw malformed(MIME, `more than ${MAX_CHUNKS} chunks`);
+    if (pos + CHUNK_HEADER_BYTES > end) throw malformed(MIME, `stray bytes at ${pos}`);
+    const fourcc = bytes.toString('latin1', pos, pos + FOURCC_BYTES);
+    const size = bytes.readUInt32LE(pos + CHUNK_SIZE_AT);
+    const dataStart = pos + CHUNK_HEADER_BYTES;
+    const chunkEnd = dataStart + size + (size % 2);
+    if (chunkEnd > end) throw malformed(MIME, `chunk ${fourcc.trim()} at ${pos} runs past its container`);
+    chunks.push({ fourcc, start: pos, dataStart, end: chunkEnd, size });
+    pos = chunkEnd;
+  }
+  return chunks;
+}
+
 /** chunks de un webp dentro de su RIFF; lanza malformed si el RIFF o un chunk se salen del fichero. */
 export function webpChunks(bytes: Buffer): WebpChunk[] {
   if (bytes.length < RIFF_HEADER_BYTES) throw malformed(MIME, 'truncated RIFF header');
   const riffEnd = RIFF_SIZE_BASE + bytes.readUInt32LE(RIFF_SIZE_AT);
   if (riffEnd > bytes.length) throw malformed(MIME, 'truncated: the RIFF runs past the end of the file');
-  const chunks: WebpChunk[] = [];
-  let pos = RIFF_HEADER_BYTES;
-  // cursor binario: cada chunk dice su tamaño (con relleno a par).
-  while (pos < riffEnd) {
-    if (chunks.length > MAX_CHUNKS) throw malformed(MIME, `more than ${MAX_CHUNKS} chunks`);
-    if (pos + CHUNK_HEADER_BYTES > riffEnd) throw malformed(MIME, `stray bytes at ${pos}`);
-    const fourcc = bytes.toString('latin1', pos, pos + FOURCC_BYTES);
-    const size = bytes.readUInt32LE(pos + CHUNK_SIZE_AT);
-    const dataStart = pos + CHUNK_HEADER_BYTES;
-    const end = dataStart + size + (size % 2);
-    if (end > riffEnd) throw malformed(MIME, `chunk ${fourcc.trim()} runs past the end of the RIFF`);
-    chunks.push({ fourcc, start: pos, dataStart, end, size });
-    pos = end;
-  }
+  const chunks = chunksIn(bytes, RIFF_HEADER_BYTES, riffEnd);
   if (chunks.length === 0) throw malformed(MIME, 'no chunks');
   return chunks;
 }
@@ -89,7 +99,9 @@ function bitstreamDimensions(bytes: Buffer, c: WebpChunk): ImageDimensions {
     if (c.size < VP8_BYTES || bytes[d]! & VP8_INTERFRAME_BIT || !bytes.subarray(d + VP8_START_CODE_AT, d + VP8_START_CODE_AT + VP8_START_CODE.length).equals(VP8_START_CODE)) {
       throw malformed(MIME, 'bad VP8 frame header');
     }
-    return { width: bytes.readUInt16LE(d + VP8_WIDTH_AT) & VP8_SIZE_MASK, height: bytes.readUInt16LE(d + VP8_HEIGHT_AT) & VP8_SIZE_MASK };
+    const size = { width: bytes.readUInt16LE(d + VP8_WIDTH_AT) & VP8_SIZE_MASK, height: bytes.readUInt16LE(d + VP8_HEIGHT_AT) & VP8_SIZE_MASK };
+    if (size.width === 0 || size.height === 0) throw malformed(MIME, `VP8 is ${size.width}×${size.height}`);
+    return size;
   }
   if (c.size < VP8L_BYTES || bytes[d] !== VP8L_SIGNATURE) throw malformed(MIME, 'bad VP8L header');
   const bits = bytes.readUInt32LE(d + VP8L_BITS_AT);
@@ -97,25 +109,45 @@ function bitstreamDimensions(bytes: Buffer, c: WebpChunk): ImageDimensions {
   return { width: (bits & VP8_SIZE_MASK) + 1, height: ((bits >>> VP8L_SIZE_BITS) & VP8_SIZE_MASK) + 1 };
 }
 
-// la caja que cubre el lienzo del VP8X, su bitstream (imagen fija) y cada frame (animada): el decodificador debería
-// rechazar lo que se sale del lienzo, pero el tope mira la caja entera.
-function extendedDimensions(bytes: Buffer, chunks: readonly WebpChunk[], vp8x: WebpChunk): ImageDimensions {
+// el único bitstream de una lista de chunks.
+function onlyBitstream(bytes: Buffer, chunks: readonly WebpChunk[], where: string): ImageDimensions {
+  const found = chunks.filter((c) => BITSTREAMS.has(c.fourcc));
+  if (found.length !== 1) throw malformed(MIME, `${where} has ${found.length} bitstreams`);
+  return bitstreamDimensions(bytes, found[0]!);
+}
+
+const sameSize = (a: ImageDimensions, b: ImageDimensions): boolean => a.width === b.width && a.height === b.height;
+
+// un frame de una animación: su rectángulo cabe en el lienzo y dentro van su alfa y un bitstream de ese tamaño.
+function animationFrame(bytes: Buffer, anmf: WebpChunk, canvas: ImageDimensions): ImageDimensions {
+  if (anmf.size < ANMF_HEADER_BYTES) throw malformed(MIME, 'short ANMF');
+  const f = anmf.dataStart;
+  const x = u24(bytes, f + ANMF_X_AT) * ANMF_OFFSET_SCALE;
+  const y = u24(bytes, f + ANMF_Y_AT) * ANMF_OFFSET_SCALE;
+  const frame = { width: u24(bytes, f + ANMF_WIDTH_AT) + 1, height: u24(bytes, f + ANMF_HEIGHT_AT) + 1 };
+  if (x + frame.width > canvas.width || y + frame.height > canvas.height) throw malformed(MIME, `ANMF at ${anmf.start} falls outside the canvas`);
+  const inner = chunksIn(bytes, f + ANMF_HEADER_BYTES, anmf.dataStart + anmf.size);
+  const odd = inner.find((c) => !FRAME_CHUNKS.has(c.fourcc));
+  if (odd) throw malformed(MIME, `chunk ${odd.fourcc.trim()} inside an ANMF`);
+  if (!sameSize(onlyBitstream(bytes, inner, 'ANMF'), frame)) throw malformed(MIME, `ANMF at ${anmf.start} does not match its bitstream`);
+  return frame;
+}
+
+// el lienzo del VP8X: una imagen fija con un bitstream que lo llena y sin frames, o una animada solo con frames.
+function extendedDimensions(bytes: Buffer, chunks: readonly WebpChunk[], vp8x: WebpChunk): ImageDimensions & { parts: ImageDimensions[] } {
   if (vp8x.size < VP8X_BYTES) throw malformed(MIME, 'short VP8X');
   const d = vp8x.dataStart;
   const canvas = { width: u24(bytes, d + VP8X_WIDTH_AT) + 1, height: u24(bytes, d + VP8X_HEIGHT_AT) + 1 };
   const animated = (bytes[d]! & VP8X_ANIMATION_FLAG) !== 0;
-  const parts = animated
-    ? chunks.filter((c) => c.fourcc === CHUNK.anmf).map((c) => {
-        if (c.size < ANMF_HEADER_BYTES) throw malformed(MIME, 'short ANMF');
-        const f = c.dataStart;
-        return {
-          width: u24(bytes, f + ANMF_X_AT) * ANMF_OFFSET_SCALE + u24(bytes, f + ANMF_WIDTH_AT) + 1,
-          height: u24(bytes, f + ANMF_Y_AT) * ANMF_OFFSET_SCALE + u24(bytes, f + ANMF_HEIGHT_AT) + 1,
-        };
-      })
-    : chunks.filter((c) => c.fourcc === CHUNK.vp8 || c.fourcc === CHUNK.vp8l).map((c) => bitstreamDimensions(bytes, c));
-  if (parts.length === 0) throw malformed(MIME, animated ? 'animation without frames' : 'VP8X without a bitstream');
-  return parts.reduce((box, p) => ({ width: Math.max(box.width, p.width), height: Math.max(box.height, p.height) }), canvas);
+  const frames = chunks.filter((c) => c.fourcc === CHUNK.anmf);
+  if (!animated) {
+    if (frames.length > 0) throw malformed(MIME, 'ANMF in a still image');
+    if (!sameSize(onlyBitstream(bytes, chunks, 'VP8X'), canvas)) throw malformed(MIME, 'the bitstream does not fill the canvas');
+    return { ...canvas, parts: [canvas] };
+  }
+  if (frames.length === 0) throw malformed(MIME, 'animation without frames');
+  if (chunks.some((c) => FRAME_CHUNKS.has(c.fourcc))) throw malformed(MIME, 'a bitstream outside an ANMF in an animation');
+  return { ...canvas, parts: frames.map((c) => animationFrame(bytes, c, canvas)) };
 }
 
 /** webp simple (VP8 o VP8L primero) o extendido (VP8X primero). */
@@ -123,9 +155,12 @@ export function parseWebp(bytes: Buffer): ParsedImage {
   const chunks = webpChunks(bytes);
   const first = chunks[0]!;
   if (first.fourcc !== CHUNK.vp8 && first.fourcc !== CHUNK.vp8l && first.fourcc !== CHUNK.vp8x) throw malformed(MIME, `first chunk is ${first.fourcc.trim()}`);
-  const { width, height } = first.fourcc === CHUNK.vp8x ? extendedDimensions(bytes, chunks, first) : bitstreamDimensions(bytes, first);
-  if (width === 0 || height === 0) throw malformed(MIME, `bitstream is ${width}×${height}`);
-  return { width, height, strip: () => stripWebp(bytes, chunks) };
+  if (first.fourcc !== CHUNK.vp8x) {
+    const { width, height } = bitstreamDimensions(bytes, first);
+    return { width, height, parts: [{ width, height }], strip: () => stripWebp(bytes, chunks) };
+  }
+  const { width, height, parts } = extendedDimensions(bytes, chunks, first);
+  return { width, height, parts, strip: () => stripWebp(bytes, chunks) };
 }
 
 function stripWebp(bytes: Buffer, chunks: readonly WebpChunk[]): Buffer {

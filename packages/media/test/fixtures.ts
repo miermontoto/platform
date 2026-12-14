@@ -37,6 +37,34 @@ export function pngImage(width: number, height: number, opts: { extra?: Buffer[]
   return Buffer.concat([PNG_SIGNATURE, pngChunk('IHDR', ihdr), ...(opts.extra ?? []), PNG_IDAT, pngChunk('IEND', Buffer.alloc(0)), opts.trailer ?? Buffer.alloc(0)]);
 }
 
+/** un frame de apng: el rectángulo de su fcTL. */
+export interface PngFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const fcTL = (sequence: number, f: PngFrame): Buffer =>
+  pngChunk('fcTL', Buffer.concat([u32be(sequence), u32be(f.width), u32be(f.height), u32be(f.x), u32be(f.y), Buffer.from([0, 1, 0, 10, 0, 0])]));
+
+/** apng: acTL (que declara `declared` o los que hay), el primer fcTL antes del IDAT si la imagen por defecto es frame, y
+ * cada frame siguiente como fcTL + fdAT. */
+export function apngImage(width: number, height: number, frames: PngFrame[], opts: { defaultIsFrame?: boolean; declared?: number } = {}): Buffer {
+  const first = opts.defaultIsFrame ?? true;
+  const ihdr = Buffer.concat([u32be(width), u32be(height), Buffer.from([8, 6, 0, 0, 0])]);
+  const later = first ? frames.slice(1) : frames;
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', ihdr),
+    pngChunk('acTL', Buffer.concat([u32be(opts.declared ?? frames.length), u32be(0)])),
+    ...(first ? [fcTL(0, frames[0]!)] : []),
+    PNG_IDAT,
+    ...later.flatMap((f, i) => [fcTL(1 + 2 * i, f), pngChunk('fdAT', Buffer.concat([u32be(2 + 2 * i), PNG_IDAT.subarray(8, -4)]))]),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 /** los chunks de metadatos de png que la subida quita (eXIf, tEXt, iTXt, zTXt, tIME), todos con el marcador. */
 export const pngMetadataChunks = (): Buffer[] => [
   pngChunk('eXIf', Buffer.concat([ascii('MM\0*'), ascii(METADATA_MARKER)])),
@@ -117,9 +145,9 @@ export function jpegImage(width: number, height: number, opts: JpegOptions = {})
 }
 
 // --- webp ---
-const riffChunk = (fourcc: string, data: Buffer): Buffer =>
+export const riffChunk = (fourcc: string, data: Buffer): Buffer =>
   Buffer.concat([ascii(fourcc), u32le(data.length), data, data.length % 2 ? Buffer.from([0]) : Buffer.alloc(0)]);
-const riff = (chunks: Buffer[]): Buffer => {
+export const riff = (chunks: Buffer[]): Buffer => {
   const body = Buffer.concat([ascii('WEBP'), ...chunks]);
   return Buffer.concat([ascii('RIFF'), u32le(body.length), body]);
 };
@@ -147,6 +175,33 @@ export function webpExtended(width: number, height: number, opts: { metadata?: b
     riffChunk('ICCP', ascii('perfil')),
     vp8Chunk(fw, fh),
     ...(meta ? [riffChunk('EXIF', Buffer.concat([ascii('MM\0*'), ascii(METADATA_MARKER)])), riffChunk('XMP ', ascii(`${METADATA_MARKER}x`))] : []),
+  ]);
+}
+
+/** un frame de webp animado: su rectángulo en el ANMF, el tamaño de su bitstream y chunks de más dentro. */
+export interface WebpFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  bitstream?: [number, number];
+  inner?: Buffer[];
+}
+
+/** webp animado: VP8X con el bit de animación (y exif/xmp con `metadata`), ANIM y un ANMF por frame. */
+export function webpAnimated(width: number, height: number, frames: WebpFrame[], opts: { metadata?: boolean } = {}): Buffer {
+  const meta = opts.metadata ?? false;
+  const flags = 0x02 | (meta ? 0x08 | 0x04 : 0);
+  return riff([
+    riffChunk('VP8X', Buffer.concat([Buffer.from([flags, 0, 0, 0]), u24le(width - 1), u24le(height - 1)])),
+    riffChunk('ANIM', Buffer.from([0, 0, 0, 0, 0, 0])),
+    ...frames.map((f) =>
+      riffChunk(
+        'ANMF',
+        Buffer.concat([u24le(f.x / 2), u24le(f.y / 2), u24le(f.width - 1), u24le(f.height - 1), u24le(100), Buffer.from([0]), vp8Chunk(...(f.bitstream ?? [f.width, f.height])), ...(f.inner ?? [])]),
+      ),
+    ),
+    ...(meta ? [riffChunk('EXIF', Buffer.concat([ascii('MM\0*'), ascii(METADATA_MARKER)]))] : []),
   ]);
 }
 
@@ -182,6 +237,19 @@ export function gifImage(width: number, height: number, opts: { metadata?: boole
   ]);
 }
 
+/** gif animado: pantalla lógica de ancho × alto y un frame (GCE + descriptor + datos) por rectángulo. */
+export function gifAnimated(width: number, height: number, frames: { left: number; top: number; width: number; height: number }[]): Buffer {
+  const still = gifImage(width, height, { metadata: false });
+  const header = still.subarray(0, still.indexOf(Buffer.from([0x21, 0xf9])));
+  return Buffer.concat([
+    header,
+    ...frames.map((f) =>
+      Buffer.concat([Buffer.from([0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x2c]), u16le(f.left), u16le(f.top), u16le(f.width), u16le(f.height), Buffer.from([0, 2]), subBlocks(Buffer.from([0x4c, 0x01]))]),
+    ),
+    Buffer.from([0x3b]),
+  ]);
+}
+
 // --- heif / avif (iso-bmff) ---
 export const box = (type: string, ...children: Buffer[]): Buffer => {
   const body = Buffer.concat(children);
@@ -193,57 +261,152 @@ export const fullBox = (type: string, version: number, ...children: Buffer[]): B
 export const HEIF_IMAGE_DATA = Buffer.from('bitstream-de-relleno-0123456789', 'latin1');
 export const heifExifData = (): Buffer => Buffer.concat([u32be(0), exifTiff(6)]);
 export const heifXmpData = (): Buffer => ascii(`<x:xmpmeta>${METADATA_MARKER}</x:xmpmeta>`);
+export const ALPHA_URN = 'urn:mpeg:mpegB:cicp:systems:auxiliary:alpha';
+export const DEPTH_URN = 'urn:mpeg:hevc:2015:auxid:2';
 
-export interface HeifOptions {
+export const ispe = (width: number, height: number): Buffer => fullBox('ispe', 0, u32be(width), u32be(height));
+export const irot = (angle: number): Buffer => box('irot', Buffer.from([angle]));
+export const auxC = (urn: string): Buffer => fullBox('auxC', 0, ascii(`${urn}\0`));
+/** datos de un item `grid`: versión 0, flags (1 = campos de 32 bits), filas-1, columnas-1, ancho y alto de salida. */
+export const gridData = (rows: number, columns: number, width: number, height: number, wide = false): Buffer =>
+  Buffer.concat([Buffer.from([0, wide ? 1 : 0, rows - 1, columns - 1]), ...(wide ? [u32be(width), u32be(height)] : [u16be(width), u16be(height)])]);
+
+export interface HeifItem {
+  id: number;
+  type: string;
+  data: Buffer;
+  contentType?: string;
+  // los datos van en el idat del meta (iloc v1, construcción 1) en vez del mdat.
+  inIdat?: boolean;
+  // las propiedades del ipco que le asocia el ipma (ispe, irot, auxC…).
+  props?: Buffer[];
+}
+
+export interface HeifFile {
   // marca mayor de la ftyp (avif, heic, mif1…) y las compatibles.
   brand?: string;
   compatible?: string[];
-  // las ispe del ipco (la primera es la del item de imagen).
-  sizes?: [number, number][];
-  irotAngle?: number;
-  // items Exif (con gps) y mime (xmp); con `idat`, el Exif va en el idat del meta (iloc v1, construcción 1).
-  metadata?: boolean;
-  idat?: boolean;
-  // cajas de primer nivel tras el meta (moov, uuid…).
+  primary: number;
+  items: HeifItem[];
+  // iref: thmb, auxl, dimg, cdsc… (from → to).
+  refs?: { type: string; from: number; to: number[] }[];
+  // cajas de primer nivel tras el mdat (moov, uuid…).
   extraTop?: Buffer[];
 }
 
 const infe = (id: number, type: string, contentType?: string): Buffer =>
   fullBox('infe', 2, u16be(id), u16be(0), ascii(type), ascii('\0'), contentType ? ascii(`${contentType}\0`) : Buffer.alloc(0));
 
-/** heif/avif: ftyp, meta (hdlr, pitm, iinf, iloc, [idat], iprp con ispe/irot e ipma) y mdat con el item de imagen y los de metadatos. */
-export function heifImage(opts: HeifOptions = {}): Buffer {
-  const meta = opts.metadata ?? true;
-  const exif = heifExifData();
-  const xmp = heifXmpData();
-  const ftyp = box('ftyp', ascii(opts.brand ?? 'avif'), u32be(0), ...(opts.compatible ?? ['mif1', 'miaf']).map(ascii));
-  const sizes = opts.sizes ?? [[640, 480]];
-  const props = [...sizes.map(([w, h]) => fullBox('ispe', 0, u32be(w), u32be(h))), ...(opts.irotAngle !== undefined ? [box('irot', Buffer.from([opts.irotAngle]))] : [])];
-  const ipma = fullBox('ipma', 0, u32be(1), u16be(1), Buffer.from([props.length, ...props.map((_, i) => 0x80 | (i + 1))]));
-  const iloc = opts.idat ? 1 : 0;
-  // el mdat: imagen, [exif si no va en idat], xmp; los offsets dependen del tamaño del meta, que no cambia con ellos.
-  const mdatParts = [HEIF_IMAGE_DATA, ...(meta && !opts.idat ? [exif] : []), ...(meta ? [xmp] : [])];
+// offset de los datos de cada item dentro de su contenedor, en orden.
+const offsets = (items: HeifItem[], start: number): Map<number, number> =>
+  items.reduce((acc, it, i) => acc.set(it.id, i === 0 ? start : acc.get(items[i - 1]!.id)! + items[i - 1]!.data.length), new Map<number, number>());
+
+/** heif/avif: ftyp, meta (hdlr, pitm, iinf, [iref], iloc, [idat], iprp con ipco e ipma) y mdat con los datos de cada item. */
+export function heifFile(spec: HeifFile): Buffer {
+  const ftyp = box('ftyp', ascii(spec.brand ?? 'avif'), u32be(0), ...(spec.compatible ?? ['mif1', 'miaf']).map(ascii));
+  // índice (desde 1) de la primera propiedad de cada item en el ipco: los mismos offsets, contando propiedades.
+  const firstProp = offsets(spec.items.map((it) => ({ ...it, data: Buffer.alloc(it.props?.length ?? 0) })), 1);
+  const withProps = spec.items.filter((it) => (it.props?.length ?? 0) > 0);
+  // más de 127 propiedades piden índices de 15 bits (flags & 1).
+  const wide = spec.items.reduce((n, it) => n + (it.props?.length ?? 0), 0) > 0x7f;
+  const index = (i: number): Buffer => (wide ? u16be(0x8000 | i) : Buffer.from([0x80 | i]));
+  const ipma = box(
+    'ipma',
+    Buffer.from([0, 0, 0, wide ? 1 : 0]),
+    u32be(withProps.length),
+    ...withProps.map((it) => Buffer.concat([u16be(it.id), Buffer.from([it.props!.length]), ...it.props!.map((_, k) => index(firstProp.get(it.id)! + k))])),
+  );
+  const iref = spec.refs?.length ? [fullBox('iref', 0, ...spec.refs.map((r) => box(r.type, u16be(r.from), u16be(r.to.length), ...r.to.map(u16be))))] : [];
+  const version = spec.items.some((it) => it.inIdat) ? 1 : 0;
+  const inMdat = spec.items.filter((it) => !it.inIdat);
+  const inIdat = spec.items.filter((it) => it.inIdat);
+  // los offsets dependen del tamaño del meta, que no cambia con ellos: se construye dos veces.
   const metaBox = (mdatStart: number): Buffer => {
-    const at = mdatParts.reduce<number[]>((acc, p, i) => [...acc, i === 0 ? mdatStart : acc[i - 1]! + mdatParts[i - 1]!.length], []);
-    const loc = (id: number, method: number, offset: number, length: number): Buffer =>
-      Buffer.concat([u16be(id), ...(iloc ? [u16be(method)] : []), u16be(0), u16be(1), u32be(offset), u32be(length)]);
-    const items = [
-      loc(1, 0, at[0]!, HEIF_IMAGE_DATA.length),
-      ...(meta ? [opts.idat ? loc(2, 1, 0, exif.length) : loc(2, 0, at[1]!, exif.length), loc(3, 0, at.at(-1)!, xmp.length)] : []),
-    ];
+    const at = new Map([...offsets(inMdat, mdatStart), ...offsets(inIdat, 0)]);
+    const loc = (it: HeifItem): Buffer => Buffer.concat([u16be(it.id), ...(version ? [u16be(it.inIdat ? 1 : 0)] : []), u16be(0), u16be(1), u32be(at.get(it.id)!), u32be(it.data.length)]);
     return fullBox(
       'meta',
       0,
       fullBox('hdlr', 0, u32be(0), ascii('pict'), Buffer.alloc(13)),
-      fullBox('pitm', 0, u16be(1)),
-      fullBox('iinf', 0, u16be(meta ? 3 : 1), infe(1, opts.brand === 'heic' ? 'hvc1' : 'av01'), ...(meta ? [infe(2, 'Exif'), infe(3, 'mime', 'application/rdf+xml')] : [])),
-      fullBox('iloc', iloc, Buffer.from([0x44, 0x00]), u16be(items.length), ...items),
-      ...(meta && opts.idat ? [box('idat', exif)] : []),
-      box('iprp', box('ipco', ...props), ipma),
+      fullBox('pitm', 0, u16be(spec.primary)),
+      fullBox('iinf', 0, u16be(spec.items.length), ...spec.items.map((it) => infe(it.id, it.type, it.contentType))),
+      ...iref,
+      fullBox('iloc', version, Buffer.from([0x44, 0x00]), u16be(spec.items.length), ...spec.items.map(loc)),
+      ...(inIdat.length > 0 ? [box('idat', ...inIdat.map((it) => it.data))] : []),
+      box('iprp', box('ipco', ...spec.items.flatMap((it) => it.props ?? [])), ipma),
     );
   };
   const mdatStart = ftyp.length + metaBox(0).length + 8;
-  return Buffer.concat([ftyp, metaBox(mdatStart), box('mdat', ...mdatParts), ...(opts.extraTop ?? [])]);
+  return Buffer.concat([ftyp, metaBox(mdatStart), box('mdat', ...inMdat.map((it) => it.data)), ...(spec.extraTop ?? [])]);
+}
+
+export interface HeifOptions {
+  brand?: string;
+  compatible?: string[];
+  // la ispe del primario.
+  size?: [number, number];
+  irotAngle?: number;
+  // items Exif (con gps) y mime (xmp) que describen al primario; con `idat`, el Exif va en el idat del meta.
+  metadata?: boolean;
+  idat?: boolean;
+  extraTop?: Buffer[];
+}
+
+/** el heif de siempre: primario (id 1) y, con metadatos, Exif (2) y xmp (3) en ese orden de iloc (v0 sin idat). */
+export function heifImage(opts: HeifOptions = {}): Buffer {
+  const meta = opts.metadata ?? true;
+  const [width, height] = opts.size ?? [640, 480];
+  const props = [ispe(width, height), ...(opts.irotAngle !== undefined ? [irot(opts.irotAngle)] : [])];
+  return heifFile({
+    brand: opts.brand,
+    compatible: opts.compatible,
+    primary: 1,
+    items: [
+      { id: 1, type: opts.brand === 'heic' ? 'hvc1' : 'av01', data: HEIF_IMAGE_DATA, props },
+      ...(meta
+        ? [
+            { id: 2, type: 'Exif', data: heifExifData(), inIdat: opts.idat },
+            { id: 3, type: 'mime', contentType: 'application/rdf+xml', data: heifXmpData() },
+          ]
+        : []),
+    ],
+    refs: meta ? [{ type: 'cdsc', from: 2, to: [1] }, { type: 'cdsc', from: 3, to: [1] }] : [],
+    extraTop: opts.extraTop,
+  });
+}
+
+export interface HeifGridOptions {
+  rows: number;
+  columns: number;
+  tile: [number, number];
+  output: [number, number];
+  // campos de 32 bits en el grid.
+  wide?: boolean;
+  // tipo del primario (grid; iovl para un derivado que no se sabe medir).
+  type?: string;
+  irotAngle?: number;
+}
+
+/** heic cuyo primario (id 1) es un grid en idat con filas × columnas teselas hvc1 (ids 100…), referenciadas por dimg. */
+export function heifGrid(opts: HeifGridOptions): Buffer {
+  const ids = Array.from({ length: opts.rows * opts.columns }, (_, i) => 100 + i);
+  const [outputWidth, outputHeight] = opts.output;
+  return heifFile({
+    brand: 'heic',
+    compatible: ['mif1', 'heic'],
+    primary: 1,
+    items: [
+      {
+        id: 1,
+        type: opts.type ?? 'grid',
+        data: gridData(opts.rows, opts.columns, outputWidth, outputHeight, opts.wide),
+        inIdat: true,
+        props: [ispe(outputWidth, outputHeight), ...(opts.irotAngle !== undefined ? [irot(opts.irotAngle)] : [])],
+      },
+      ...ids.map((id) => ({ id, type: 'hvc1', data: Buffer.from(`tesela-${id}`, 'latin1'), props: [ispe(...opts.tile)] })),
+    ],
+    refs: [{ type: 'dimg', from: 1, to: ids }],
+  });
 }
 
 /** caja ftyp con la marca mayor dada (heic, mif1…) y nada más, para el olfateo. */
