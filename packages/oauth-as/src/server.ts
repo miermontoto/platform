@@ -7,8 +7,12 @@
 // - nunca se redirige a una redirect_uri sin validar: los errores del authorize son json.
 // - la audiencia de un token sale del consent (code) y viaja por su cadena; /token no la cambia.
 // - la decisión exige sesión, csrf ligado a (consent, usuario), sec-fetch-site same-origin si llega, y
-//   json o form; con form responde 303 (pantalla sin js), con json { redirectTo }.
-import { Hono, type Context, type Env } from 'hono';
+//   json o form; con form responde 303 (pantalla sin js), con json { redirectTo }. una aprobada avisa a
+//   tokens.onConsent antes de emitir su code (runner-host desvincula ahí la máquina de ese cliente).
+// - va en la raíz, fuera del tope de /api de core-api: register, token y la decisión ponen el suyo
+//   (OAUTH_BODY_MAX_BYTES), tras el tope por ip de su ruta.
+import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import {
   AUTHORIZE_PER_IP_PER_HOUR,
   AUTH_METHOD_NONE,
@@ -18,6 +22,7 @@ import {
   GRANT_TYPE,
   HTTP,
   NO_STORE,
+  OAUTH_BODY_MAX_BYTES,
   OAUTH_ERROR,
   OAUTH_PATH,
   OOB_LIMITS,
@@ -26,6 +31,7 @@ import {
   PKCE_VERIFIER_RE,
   RESPONSE_TYPE_CODE,
   SEC_FETCH_SITE,
+  TOKEN_PER_IP_PER_HOUR,
   TOKEN_TYPE,
   WELL_KNOWN_PATH,
 } from './constants.js';
@@ -44,6 +50,7 @@ const LOCAL_IP_KEY = 'local';
 const MS_PER_S = 1000;
 const NO_SCOPES: ScopeOptions = { supported: [], default: '' };
 const HEADER = { cacheControl: 'Cache-Control', retryAfter: 'Retry-After', realIp: 'x-real-ip' } as const;
+const BEARER_METHOD_HEADER = 'header';
 
 type Parsed<T> = { ok: true; value: T } | Failure;
 
@@ -160,15 +167,28 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
   const registerLimiter = new WindowLimiter(opts.registration.perIpPerHour);
   // el authorize crea consents sin sesión: su propio tope por ip, aparte del de dcr.
   const authorizeLimiter = new WindowLimiter(AUTHORIZE_PER_IP_PER_HOUR);
+  const tokenLimiter = new WindowLimiter(TOKEN_PER_IP_PER_HOUR);
+  const limiters = [registerLimiter, authorizeLimiter, tokenLimiter];
   const clientIp = opts.clientIp ?? proxiedIp;
   const baseOf = (c: Context<E>): string => opts.baseUrl(c).replace(TRAILING_SLASHES, '');
-  // gasta un intento del tope de la ip (su /64 si es ipv6); agotado, el 429 con retry-after.
-  const throttled = (c: Context<E>, limiter: WindowLimiter, what: string): Response | null => {
-    const waitMs = limiter.take(rateLimitKey(clientIp(c)));
-    if (waitMs <= 0) return null;
-    c.header(HEADER.retryAfter, String(Math.ceil(waitMs / MS_PER_S)));
-    return c.json(oauthError(OAUTH_ERROR.temporarilyUnavailable, `demasiados ${what}; reintenta más tarde`), HTTP.tooMany);
+  // ninguna respuesta del servidor se cachea, tampoco un 429 o un 413.
+  const noStore: MiddlewareHandler<E> = async (c, next) => {
+    c.header(HEADER.cacheControl, NO_STORE);
+    await next();
   };
+  // gasta un intento del tope de la ip (su /64 si es ipv6) antes de leer nada; agotado, el 429 con retry-after.
+  const throttle =
+    (limiter: WindowLimiter, what: string): MiddlewareHandler<E> =>
+    async (c, next) => {
+      const waitMs = limiter.take(rateLimitKey(clientIp(c)));
+      if (waitMs <= 0) return next();
+      c.header(HEADER.retryAfter, String(Math.ceil(waitMs / MS_PER_S)));
+      return c.json(oauthError(OAUTH_ERROR.temporarilyUnavailable, `demasiados ${what}; reintenta más tarde`), HTTP.tooMany);
+    };
+  const capped = bodyLimit({
+    maxSize: OAUTH_BODY_MAX_BYTES,
+    onError: (c) => c.json(oauthError(OAUTH_ERROR.invalidRequest, `cuerpo de más de ${OAUTH_BODY_MAX_BYTES} bytes`), HTTP.payloadTooLarge),
+  });
 
   // audiencia (entre `names`) cuyo recurso canónico es `resource`; null si ninguna.
   const audienceOf = (base: string, resource: string, names: readonly string[]): string | null =>
@@ -230,10 +250,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
 
   const router = new Hono<E>();
 
+  router.use(OAUTH_PATH.register, noStore, throttle(registerLimiter, 'registros'), capped);
   router.post(OAUTH_PATH.register, async (c) => {
-    c.header(HEADER.cacheControl, NO_STORE);
-    const limited = throttled(c, registerLimiter, 'registros');
-    if (limited) return limited;
     const meta = readClientMetadata(await c.req.json().catch(() => null), policy, baseOf(c));
     if (!meta.ok) return c.json(oauthError(meta.error, meta.description), HTTP.badRequest);
     const client = store.registerClient(meta.value);
@@ -251,10 +269,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     );
   });
 
+  router.use(OAUTH_PATH.authorize, noStore, throttle(authorizeLimiter, 'authorize'));
   router.get(OAUTH_PATH.authorize, async (c) => {
-    c.header(HEADER.cacheControl, NO_STORE);
-    const limited = throttled(c, authorizeLimiter, 'authorize');
-    if (limited) return limited;
     const query = new URL(c.req.url).search.slice(1);
     const parsed = parseAuthorize(c, query);
     if (!parsed.ok) return c.json(oauthError(parsed.error, parsed.description), HTTP.badRequest);
@@ -263,8 +279,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
   });
 
   // detalle para una pantalla spa: no consume el consent; sin sesión, user y csrf null.
+  router.use(OAUTH_PATH.request, noStore);
   router.get(OAUTH_PATH.request, async (c) => {
-    c.header(HEADER.cacheControl, NO_STORE);
     const id = c.req.param('id');
     const query = consents.peek(id);
     if (query === null) return c.json(oauthError(OAUTH_ERROR.invalidRequest, 'consent inválido o caducado; reinicia el flujo'), HTTP.notFound);
@@ -273,8 +289,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     return c.json(await detailOf(c, id, parsed.value));
   });
 
+  router.use(OAUTH_PATH.decision, noStore, capped);
   router.post(OAUTH_PATH.decision, async (c) => {
-    c.header(HEADER.cacheControl, NO_STORE);
     const site = c.req.header(SEC_FETCH_SITE.header);
     if (site && site !== SEC_FETCH_SITE.sameOrigin) return c.json(oauthError(OAUTH_ERROR.invalidRequest, 'decisión desde otro origen'), HTTP.forbidden);
     const body = await readDecision(c);
@@ -305,6 +321,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     // sin consumir: corregida la causa, la misma pantalla reintenta.
     if ('error' in decided) return c.json({ error: decided.error }, HTTP.forbidden);
     if (!consents.consume(body.request)) return resolved();
+    // antes del code: quien escucha (runner-host) revoca lo emitido antes a (usuario, cliente) sin tocar la cadena nueva.
+    store.consentApproved({ userId: user.id, clientId: req.client.clientId, audience: req.audience });
     const code = store.issueCode({
       userId: user.id,
       clientId: req.client.clientId,
@@ -319,8 +337,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
   });
 
   // out-of-band del daemon: el host pinta el code (o el error, o «vinculada» tras la vuelta por loopback).
+  router.use(OAUTH_PATH.oob, noStore);
   router.get(OAUTH_PATH.oob, (c) => {
-    c.header(HEADER.cacheControl, NO_STORE);
     const [code, error] = [c.req.query('code') ?? '', c.req.query('error') ?? ''];
     return consent.page(c, {
       kind: 'code',
@@ -330,8 +348,8 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     });
   });
 
+  router.use(OAUTH_PATH.token, noStore, throttle(tokenLimiter, 'canjes de token'), capped);
   router.post(OAUTH_PATH.token, async (c) => {
-    c.header(HEADER.cacheControl, NO_STORE);
     const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
     const get = (key: string): string => str(form[key]);
     const grantType = get('grant_type');
@@ -362,23 +380,25 @@ export function createOAuthAs<G, E extends Env = Env, S extends Record<string, u
     });
   });
 
-  // rfc 9728, una por audiencia pedible: las que solo acuña issueRunToken no anuncian este servidor.
-  authorizeAudiences.forEach((name) =>
-    wellKnown.get(`${WELL_KNOWN_PATH.protectedResource}${audiences[name]}`, (c) => {
+  // rfc 9728, una por audiencia. las que solo acuña issueRunToken (el mcp de un run) no anuncian este servidor, que no
+  // las da por /authorize, pero el 401 de su recurso (createMcpEndpoint) necesita a qué apuntar.
+  Object.entries(audiences).forEach(([name, path]) => {
+    const requestable = authorizeAudiences.includes(name);
+    wellKnown.get(`${WELL_KNOWN_PATH.protectedResource}${path}`, (c) => {
       const base = baseOf(c);
       return c.json({
-        resource: `${base}${audiences[name]}`,
-        authorization_servers: [base],
-        bearer_methods_supported: ['header'],
-        ...(scopes.supported.length ? { scopes_supported: scopes.supported } : {}),
+        resource: `${base}${path}`,
+        ...(requestable ? { authorization_servers: [base] } : {}),
+        bearer_methods_supported: [BEARER_METHOD_HEADER],
+        ...(requestable && scopes.supported.length ? { scopes_supported: scopes.supported } : {}),
       });
-    }),
-  );
+    });
+  });
 
   return {
     router,
     wellKnown,
     tokens: store,
-    sweep: () => ({ ...store.sweep(), consents: consents.sweep(), rateLimitKeys: registerLimiter.sweep() + authorizeLimiter.sweep() }),
+    sweep: () => ({ ...store.sweep(), consents: consents.sweep(), rateLimitKeys: limiters.reduce((sum, limiter) => sum + limiter.sweep(), 0) }),
   };
 }

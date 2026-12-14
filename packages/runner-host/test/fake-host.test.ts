@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import { createToolRegistry, defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
 import { V0_ATTACHMENTS_DIR_TOKEN, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
-import { MACHINE_STATE, RESULT_ACTION, RUN_STATUS, RUNNER_HOST_ERROR, type HostPolicy, type PromptComposer, type RunHooks, type RunPrincipal } from '../src/index.js';
+import { MACHINE_STATE, RESULT_ACTION, RH_CLOSE_REASON, RUN_SEGMENT_GRACE_MS, RUN_STATUS, RUNNER_HOST_ERROR, type HostPolicy, type PromptComposer, type RunHooks, type RunPrincipal } from '../src/index.js';
 import { createFakeHost, type FakeHostOptions } from '../src/testing/index.js';
 
 type Kind = 'meal' | 'ping' | 'weekly';
@@ -211,6 +211,32 @@ test('lease, events y cancelación: idempotentes por seq, superseded en otro seg
   assert.deepEqual(await d.result(c2.id, { segment: 1, status: 'canceled' }), { run: { id: next.publicId, status: RUN_STATUS.canceled } });
 });
 
+test('timeout del segmento como createRunnerHost: pasada la gracia, el latido cancela (closed), el token no vale y el barrido cierra el que no lata', async () => {
+  const TIMEOUT_MS = 300_000;
+  let t = 0;
+  const turns: string[] = [];
+  const host = app({ now: () => t, hooks: { onTurnClosed: (run) => turns.push(`${run.status} ${run.error}`) } });
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  const run = host.runs.create({ userId: USER, kind: 'ping' });
+  const claimed = (await d.claim()).run!;
+  assert.equal(host.runs.get(USER, run.id)?.deadlineAt?.getTime(), TIMEOUT_MS);
+  assert.equal(claimed.mcpServers[0]!.expiresAt, TIMEOUT_MS + RUN_SEGMENT_GRACE_MS);
+  t = TIMEOUT_MS + RUN_SEGMENT_GRACE_MS;
+  assert.deepEqual(d.lease(claimed.id, { segment: 1 }), { cancel: false });
+  t += 1;
+  assert.equal(host.principal(claimed.mcpServers[0]!.token), null);
+  assert.deepEqual(d.lease(claimed.id, { segment: 1 }), { cancel: true, reason: 'closed' });
+  assert.deepEqual(turns, [`${RUN_STATUS.failed} ${RH_CLOSE_REASON.timeout}`]);
+  assert.notEqual(host.segments(run.id)[0]?.endedAt, null);
+
+  const quiet = host.runs.create({ userId: USER, kind: 'ping' });
+  await d.claim();
+  t += TIMEOUT_MS + RUN_SEGMENT_GRACE_MS + 1;
+  assert.equal(host.sweep().timedOut, 1);
+  assert.equal(host.runs.get(USER, quiet.id)?.error, RH_CLOSE_REASON.timeout);
+});
+
 test('desvincular cancela sus runs vivos; el sweeper caduca los que nadie reclamó', async () => {
   const host = app({ hooks: { explainUnclaimed: () => 'ninguna máquina conectada' } });
   const live = host.runs.create({ userId: USER, kind: 'ping' });
@@ -220,6 +246,6 @@ test('desvincular cancela sus runs vivos; el sweeper caduca los que nadie reclam
   const stale = host.runs.create({ userId: USER, kind: 'weekly', expiresAt: new Date(0) });
   assert.deepEqual(d.unpair(), { ok: true, runnerId: '1', canceled: [live.publicId] });
   assert.equal(host.machines.list(USER).length, 0);
-  assert.deepEqual(host.sweep(), { lost: 0, failed: 0, expired: 1, questionsExpired: 0, purged: 0 });
+  assert.deepEqual(host.sweep(), { lost: 0, failed: 0, timedOut: 0, expired: 1, questionsExpired: 0, purged: 0 });
   assert.equal(host.runs.get(USER, stale.id)?.error, 'ninguna máquina conectada');
 });

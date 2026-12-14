@@ -24,6 +24,7 @@ import {
   RH_TABLE,
   RUN_PUBLIC_ID_BYTES,
   RUN_PUBLIC_ID_PREFIX,
+  RUN_SEGMENT_GRACE_MS,
   RUN_STATUS,
   type MessageKind,
   type QuestionKind,
@@ -74,6 +75,7 @@ export const RH_CORE_COLUMNS: Readonly<Record<RhTable, readonly RhColumnSpec[]>>
     col('requires_json', 'text', false, D3),
     col('queued_at', 'integer', true),
     col('claimed_at', 'integer'),
+    col('deadline_at', 'integer', false, D3),
     col('started_at', 'integer'),
     col('last_heartbeat_at', 'integer'),
     col('ended_at', 'integer'),
@@ -208,6 +210,8 @@ export function defineRunnerHostTables<X extends RhExtend = {}>(opts: RunnerHost
       requires: text('requires_json', { mode: 'json' }).$type<string[]>(),
       queuedAt: at('queued_at').notNull(),
       claimedAt: at('claimed_at'),
+      // claimed_at + timeoutMs del segmento en curso; pasado (más RUN_SEGMENT_GRACE_MS), el kit lo cierra como failed.
+      deadlineAt: at('deadline_at'),
       startedAt: at('started_at'),
       lastHeartbeatAt: at('last_heartbeat_at'),
       endedAt: at('ended_at'),
@@ -353,8 +357,13 @@ export function defineRunnerHostTables<X extends RhExtend = {}>(opts: RunnerHost
 export type RunnerHostTables<X extends RhExtend = {}> = ReturnType<typeof defineRunnerHostTables<X>>;
 
 type CoreTables = RunnerHostTables;
-/** filas del núcleo (sin las columnas de la app). */
-export type RunRow = CoreTables['runs']['$inferSelect'];
+/** filas del núcleo (sin las columnas de la app). public_id es nullable en la tabla (la de duckhunt), pero todo insert
+ *  del kit lo pone: el run que leen la app y el kit lo lleva siempre. */
+export type RunRow = Omit<CoreTables['runs']['$inferSelect'], 'publicId'> & { publicId: string };
+
+/** si el segmento en curso pasó su timeout y la gracia del informe: el kit lo cierra (lease, barrido) y su token no vale. */
+export const segmentOverdue = (run: Pick<RunRow, 'deadlineAt'>, nowMs: number): boolean =>
+  run.deadlineAt !== null && nowMs > run.deadlineAt.getTime() + RUN_SEGMENT_GRACE_MS;
 export type MachineRow = CoreTables['runners']['$inferSelect'];
 export type QuestionRow = CoreTables['questions']['$inferSelect'];
 export type SegmentRow = CoreTables['segments']['$inferSelect'];

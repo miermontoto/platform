@@ -10,6 +10,7 @@ export {
   defineRunnerHostTables,
   newRunPublicId,
   RH_CORE_COLUMNS,
+  segmentOverdue,
   type EventRow,
   type MachineRow,
   type MessageRow,

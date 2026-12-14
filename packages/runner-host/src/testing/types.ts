@@ -9,7 +9,8 @@
 // - un segmento con features sin anunciar lanza missing_features (createRunnerHost lo devuelve a la cola con ellas en
 //   requires y loguea): así la prueba de la app lo ve.
 // - events de un segmento superado responde accepted 0 (createRunnerHost: 409 segment_superseded o run_closed).
-// - ni sweeper de latidos (lost, failed) ni retención: sweep() solo caduca runs en cola y preguntas.
+// - ni sweeper de latidos (lost, failed) ni retención: sweep() solo cierra segmentos pasados de tiempo (como el
+//   latido) y caduca runs en cola y preguntas.
 // - la fila de la máquina nace al vincular (pair), no en su primer claim; un claim reemplaza su anuncio.
 // - onRunFailed que devuelve algo re-encola el run aquí (la app no puede tocar estas filas) con su nota de blocker.
 // - una sola cola por usuario sin accepts (MACHINE_ACCEPTS_ALL) ni afinidad salvo la sesión: viaja si el segmento

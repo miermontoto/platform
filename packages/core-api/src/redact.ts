@@ -2,9 +2,10 @@
 // el proxy de rum (urls de vistas, referrers y recursos que manda el navegador).
 
 export const REDACTED = 'REDACTED';
-// parámetros de query cuyo valor es un secreto (codes oauth, api keys de terceros, firmas). más
-// amplio que el de parámetros de ruta de http-telemetry: en una query `key`/`auth` casi nunca son ids
-const SENSITIVE_QUERY_PARAM = /token|secret|code|pass|sig|credential|session|key|auth/i;
+// parámetros de query cuyo valor es un secreto (codes oauth, el id del consent pendiente de la
+// pantalla de oauth-as en `request`, api keys de terceros, firmas). más amplio que el de parámetros
+// de ruta de http-telemetry: en una query `key`/`auth`/`request` casi nunca son ids
+const SENSITIVE_QUERY_PARAM = /token|secret|code|pass|sig|credential|session|key|auth|request/i;
 // segmento largo con alfabeto de token: se trata como secreto aunque nada lo declare. 32 cubre los
 // tokens de las apps (48 hex, 43 base64url) y deja pasar ids de spotify (22); los uuid son ids
 const TOKEN_LIKE_SEGMENT = /^[\w\-.~%]{32,}$/;

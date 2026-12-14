@@ -8,7 +8,7 @@ import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { Hono, type Context } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { createMcpEndpoint, type McpAllow, type McpTool } from '@platform/mcp-server';
-import { createOAuthAs, defineOAuthTables, OAUTH_PATH } from '@platform/oauth-as';
+import { createOAuthAs, defineOAuthTables, OAUTH_PATH, type GrantRequest } from '@platform/oauth-as';
 import { RUNNER_PROTOCOL_HEADER, RUNNER_PROTOCOL_V0, V0_BACKEND, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
 import {
   createRunnerHost,
@@ -50,9 +50,14 @@ type Opts = RunnerHostOptions<Kind, X, Host, Grant, Env>;
 // readsFiles: sin `fsRead: false` (el daemon no necesita toolset.fs_read para obedecerlo).
 export const toolset = (platformTools: string[], readsFiles = false): ToolsetV1 => ({ v: 1, shell: 'none', fsWrite: false, memory: false, web: false, vcsPush: false, ...(readsFiles ? {} : { fsRead: false as const }), grants: [], platformTools });
 
+export const SEGMENT_TIMEOUT_MS = 300_000;
+export const segmentPolicy =
+  (timeoutMs: number): HostPolicy<Kind, X, Host>['segment'] =>
+  (run) => ({ profile: 'read', isolation: 'worktree', model: 'sonnet', toolset: toolset(['ask_user', 'get_answer']), timeoutMs, host: { attempt: run.segment! } });
+
 export const policy: HostPolicy<Kind, X, Host> = {
   machine: (m) => (m.confirmedAt ? MACHINE_STATE.ok : MACHINE_STATE.pending),
-  segment: (run) => ({ profile: 'read', isolation: 'worktree', model: 'sonnet', toolset: toolset(['ask_user', 'get_answer']), timeoutMs: 300_000, host: { attempt: run.segment! } }),
+  segment: segmentPolicy(SEGMENT_TIMEOUT_MS),
 };
 
 export const prompts: PromptComposer<Kind, X, Host> = {
@@ -74,6 +79,10 @@ export interface HarnessExtra {
   allow?: McpAllow<Principal>;
   // el origen público; por defecto BASE (en loopback, el de la petición).
   base?: (c: Context) => string;
+  // lo que la app hace además al aprobar un consent (el desvincular previo de jevi).
+  onGrant?: (req: GrantRequest) => void;
+  // false: el mcp sin las tools de preguntas del kit (como jevi).
+  kitTools?: false;
 }
 
 export function harness(over: Partial<Opts> = {}, extra: HarnessExtra = {}) {
@@ -95,7 +104,10 @@ export function harness(over: Partial<Opts> = {}, extra: HarnessExtra = {}) {
         return [userA, userB].includes(id) ? { id } : null;
       },
       page: (c, view) => c.json(view),
-      grant: (_c, req) => ({ grant: { approvedBy: req.user.id } }),
+      grant: (_c, req) => {
+        extra.onGrant?.(req);
+        return { grant: { approvedBy: req.user.id } };
+      },
     },
   });
   const host = createRunnerHost<Kind, X, Host, Grant, Env>({
@@ -114,7 +126,7 @@ export function harness(over: Partial<Opts> = {}, extra: HarnessExtra = {}) {
   const mcp = createMcpEndpoint<Principal, Env>({
     name: 'app',
     version: '0.0.0',
-    tools: [...host.tools, ...(extra.tools ?? [])],
+    tools: [...(extra.kitTools === false ? [] : host.tools), ...(extra.tools ?? [])],
     allow: extra.allow ?? (() => true),
     authenticate: (c) => host.principal(c),
     resourceMetadataUrl: (c) => `${base(c)}/.well-known/oauth-protected-resource${MCP_PATH}`,
@@ -190,7 +202,7 @@ export const announce = (over: { features?: string[]; machineId?: string; replac
 });
 
 export interface ClaimBody {
-  run: { id: string; segment: number; prompt: string; session?: { handle: string }; mcpServers: { name: string; url: string; token: string }[] } | null;
+  run: { id: string; segment: number; prompt: string; session?: { handle: string }; mcpServers: { name: string; url: string; token: string; expiresAt: number }[] } | null;
   runner: { id: string; name: string | null; paused: boolean };
   state?: string;
 }

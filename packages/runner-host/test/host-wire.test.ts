@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { eq } from 'drizzle-orm';
 import { RUNNER_PROTOCOL_HEADER, V0_ATTACHMENTS_DIR_TOKEN, V0_ENDPOINT, V0_FEATURE, V0_OPTIONAL_ENDPOINT, V0_REQUEST_BYTES_MAX } from '@platform/runner-protocol';
 import { MESSAGE_KIND, RESULT_ACTION, RUN_STATUS, RUNNER_HOST_ERROR, RUNNER_HOST_MOUNT, V0_HOST_LIMITS } from '../src/index.js';
-import { announce, BASE, claim, harness, machine, MIN, policy, prompts, rhTables, runToken } from './host-harness.js';
+import { announce, BASE, claim, harness, machine, MIN, policy, prompts, rhTables, runToken, type Harness } from './host-harness.js';
 
 const errorOf = async (res: Response) => ((await res.json()) as { error: { code: string; message: string } }).error;
 
@@ -145,6 +145,41 @@ test('adoptar: otra credencial de la misma máquina hereda la fila, revoca la vi
   assert.equal((await h.v0('/claim', old.bearer, announce())).status, 401, 'la credencial vieja está revocada');
   const byClient = await h.pair(h.userA);
   assert.equal(Number((await claim(h, byClient, { replacesClientId: fresh.clientId })).runner.id), old.id);
+});
+
+test('consent nuevo de un cliente ya vinculado: desvincula su máquina (cadena y runs) y el claim del code nuevo nace pending en otra fila, con su aviso y contando para el tope', async () => {
+  const M = 'm-0123456789abcdef';
+  for (const workaround of [false, true]) {
+    const seen: [number, boolean][] = [];
+    const events = { run: () => {}, feed: () => {}, question: () => {}, machine: (m: { id: number; confirmedAt: Date | null }) => seen.push([m.id, m.confirmedAt !== null]) };
+    // con el desvincular previo que jevi hace en su consent.grant: el del kit no encuentra nada y el resultado es igual.
+    const h: Harness = harness(
+      { maxMachinesPerUser: 1, events },
+      workaround ? { onGrant: (req) => h.host.machines.list(req.user.id).filter((m) => m.clientId === req.clientId).forEach((m) => h.host.machines.unpair(req.user.id, m.id)) } : {},
+    );
+    const old = await machine(h, h.userA, { machineId: M });
+    const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+    const token = runToken(await claim(h, old, { machineId: M }));
+    seen.length = 0;
+    const again = await h.pair(h.userA, undefined, old.clientId);
+    assert.equal((await h.v0('/claim', old.bearer, announce())).status, 401, 'la cadena vieja cae');
+    assert.equal((await h.rpc(token, 'tools/list')).status, 401, 'y el token per-run de su run');
+    assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.canceled);
+    assert.deepEqual(h.host.machines.list(h.userA), []);
+    const fresh = await claim(h, again, { machineId: M });
+    assert.equal(fresh.state, 'paused', 'pending: no hereda el «es mi ordenador»');
+    const [row] = h.host.machines.list(h.userA);
+    assert.notEqual(row!.id, old.id, 'otra fila: el aviso de vinculación es suyo');
+    assert.deepEqual(seen, [[old.id, true], [row!.id, false]], `con el desvincular de la app: ${workaround}`);
+    const third = await h.v0('/claim', (await h.pair(h.userA)).bearer, announce());
+    assert.equal((await errorOf(third)).code, RUNNER_HOST_ERROR.machineLimit, 'cuenta para el tope');
+    // un consent del mismo cliente para otra audiencia (el mcp) no es otra cadena del runner (jevi solo deja pedir esa).
+    if (workaround) continue;
+    h.host.machines.confirm(h.userA, row!.id);
+    await h.pair(h.userA, `${BASE}/mcp`, again.clientId);
+    assert.notEqual(h.host.machines.list(h.userA)[0]?.confirmedAt, null);
+    assert.equal((await h.v0('/claim', again.bearer, announce())).status, 200);
+  }
 });
 
 test('lease: latido, cancelación de la persona, segmento viejo y onHeartbeat', async () => {

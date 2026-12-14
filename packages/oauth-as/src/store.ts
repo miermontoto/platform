@@ -10,7 +10,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { OAUTH_ERROR, OAUTH_TTL_MS, TOKEN_PREFIX } from './constants.js';
 import { randomSecret, sha256hex, verifyPkceS256 } from './crypto.js';
 import type { OAuthTables } from './tables.js';
-import type { IssuedToken, RunTokenOptions, TokenIssuer, TokenSubject, ValidatedToken } from './types.js';
+import type { ApprovedConsent, IssuedToken, RunTokenOptions, TokenIssuer, TokenSubject, ValidatedToken } from './types.js';
 
 export interface RegisteredClient {
   clientId: string;
@@ -83,6 +83,8 @@ const grantColumns = <G>(ctx: GrantContext<G>, now: number) => ({
 });
 
 export class OAuthStore<G, S extends Record<string, unknown>> implements TokenIssuer<G> {
+  private readonly consentListeners = new Set<(consent: ApprovedConsent) => void>();
+
   constructor(
     private readonly getDb: () => BetterSQLite3Database<S>,
     private readonly t: OAuthTables,
@@ -261,6 +263,16 @@ export class OAuthStore<G, S extends Record<string, unknown>> implements TokenIs
 
   revokeRun(runId: number): number {
     return this.getDb().delete(this.t.accessTokens).where(eq(this.t.accessTokens.runId, runId)).run().changes;
+  }
+
+  onConsent(listener: (consent: ApprovedConsent) => void): () => void {
+    this.consentListeners.add(listener);
+    return () => void this.consentListeners.delete(listener);
+  }
+
+  /** la decisión, con el consent ya consumido y antes de su code: si un listener lanza, no sale code. */
+  consentApproved(consent: ApprovedConsent): void {
+    this.consentListeners.forEach((listener) => listener(consent));
   }
 
   revokeClient(userId: number, clientId: string): number {

@@ -202,6 +202,36 @@ test('decisión: re-valida la política (el origen cambió desde el consent) y e
   assert.equal((await decide(h, detail, h.userA)).status, 200, 'el rechazo del host no consumió el consent');
 });
 
+test('onConsent: cada consent aprobado avisa antes de su code (también al grant del host que rechaza, no); denegar no avisa; un listener que lanza deja el consent sin code', async () => {
+  let refuse = false;
+  const h = createHarness({ grant: (_c, req) => (refuse ? { error: 'step_up_required' } : { grant: { approvedBy: req.user.id } }) });
+  const codesOf = (userId: number) => h.db.select().from(tables.codes).all().filter((c) => c.userId === userId).length;
+  const seen: { userId: number; clientId: string; audience: string; codes: number }[] = [];
+  const off = h.as.tokens.onConsent((c) => seen.push({ ...c, codes: codesOf(c.userId) }));
+  const clientId = await registerClient(h);
+  const { challenge } = pkce();
+  const consent = (userId: number, resource?: string) => startConsent(h, { clientId, challenge, ...(resource ? { resource } : {}) }, userId);
+
+  await approve(h, await consent(h.userA), h.userA);
+  assert.deepEqual(seen, [{ userId: h.userA, clientId, audience: 'runner', codes: 0 }], 'antes de emitir el code');
+  assert.equal(codesOf(h.userA), 1);
+  await decide(h, await consent(h.userA), h.userA, { action: 'deny' });
+  refuse = true;
+  assert.equal((await decide(h, await consent(h.userA), h.userA)).status, 403);
+  assert.equal(seen.length, 1, 'ni denegar ni un grant rechazado avisan');
+
+  refuse = false;
+  off();
+  h.as.tokens.onConsent(() => {
+    throw new Error('caída');
+  });
+  const failing = await consent(h.userB);
+  assert.equal((await decide(h, failing, h.userB)).status, 500);
+  assert.equal(codesOf(h.userB), 0, 'sin code');
+  assert.equal((await decide(h, failing, h.userB)).status, 404, 'consumido: se repite el flujo');
+  assert.equal(seen.length, 1, 'la baja quita el listener');
+});
+
 test('página out-of-band: el host recibe el code saneado, el error o connected', async () => {
   const h = createHarness();
   const view = async (qs: string) => (await (await h.app.request(`/oauth/authorized?${qs}`)).json()) as Record<string, unknown>;

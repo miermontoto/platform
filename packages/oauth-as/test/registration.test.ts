@@ -2,11 +2,11 @@
 // y el helper con el que la pantalla de consent decide si navegar.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { rateLimitKey } from '../src/rate-limit.js';
+import { rateLimitKey } from '../src/index.js';
 import { safeRedirectTarget } from '../src/redirects.js';
-import { BASE, LOOPBACK, OOB, RUNNER_RESOURCE, createHarness, errorOf, register } from './helpers.js';
+import { BASE, LOOPBACK, MCP_RESOURCE, OOB, RUNNER_RESOURCE, createHarness, errorOf, register } from './helpers.js';
 
-test('metadata: endpoints en el propio origen, s256, clientes públicos y 9728 solo de la audiencia pedible', async () => {
+test('metadata: endpoints en el propio origen, s256, clientes públicos y 9728 de cada audiencia (el servidor, solo en la pedible)', async () => {
   const h = createHarness();
   const as = (await (await h.app.request('/.well-known/oauth-authorization-server')).json()) as Record<string, unknown>;
   assert.equal(as.issuer, BASE);
@@ -20,7 +20,11 @@ test('metadata: endpoints en el propio origen, s256, clientes públicos y 9728 s
   const prm = (await (await h.app.request('/.well-known/oauth-protected-resource/api/runner')).json()) as Record<string, unknown>;
   assert.equal(prm.resource, RUNNER_RESOURCE);
   assert.deepEqual(prm.authorization_servers, [BASE]);
-  assert.equal((await h.app.request('/.well-known/oauth-protected-resource/mcp')).status, 404, '/mcp solo se acuña por run');
+  assert.deepEqual(prm.bearer_methods_supported, ['header']);
+  // /mcp solo se acuña por run: su metadata existe (el 401 del mcp apunta a ella) sin anunciar este servidor.
+  const runOnly = await h.app.request('/.well-known/oauth-protected-resource/mcp');
+  assert.equal(runOnly.status, 200);
+  assert.deepEqual(await runOnly.json(), { resource: MCP_RESOURCE, bearer_methods_supported: ['header'] });
 });
 
 test("dcr 'runner': solo la página oob exacta del origen y http loopback en /callback", async () => {

@@ -115,7 +115,9 @@ también en el de la api: tsup los deja externos). con eso, sin más código:
 
 - **http**: span por request (`GET /api/albums/:id`, status, `user.id` vía el gate de
   sesión) + access log `[http] GET /api/x 200 12ms trace=<id>`. la respuesta lleva
-  `x-trace-id` y los 500 de `/api` devuelven `{ error, traceId }`.
+  `x-trace-id` y los 500 de `/api` devuelven `{ error, traceId }`. el path sale con los
+  parámetros sensibles por nombre (`:token`, `:secret`…) y todo segmento con pinta de token
+  (también el de un `:id`) como `REDACTED`; la query nunca.
 - **sqlite**: span hijo por sentencia dentro de una traza; las que pasan de
   `DB_SLOW_QUERY_MS` (100) se loguean siempre como `[db] query lenta`.
 - **fetch saliente**: span hijo + `traceparent`, así la traza sigue en el servicio
@@ -255,15 +257,24 @@ every('sweep oauth', HOUR_MS, oauth.sweep);
   `GET /oauth/authorize/requests/:id` y decide con `POST /oauth/authorize/decision`
   (`{ request, action, csrf, choice? }` en json → `{ redirectTo }`, o form → 303). el csrf es de
   (consent, usuario): solo vale en la sesión que leyó el detalle; un `sec-fetch-site` ajeno da 403.
+- **metadata rfc 9728**: una por audiencia en `/.well-known/oauth-protected-resource<path>`; las que solo acuña
+  `issueRunToken` (el mcp de un run) salen sin `authorization_servers`, y el `resourceMetadataUrl` de su
+  `createMcpEndpoint` apunta ahí.
 - **tokens** (`TokenIssuer`, lo que usan runner-host y mcp-server): `validate(raw, audience)`,
-  `issueRunToken(subject, { runId, segment, audience, ttlMs })`, `revokeRun(runId)` y
-  `revokeClient(userId, clientId)`.
+  `issueRunToken(subject, { runId, segment, audience, ttlMs })`, `revokeRun(runId)`,
+  `revokeClient(userId, clientId)` y `onConsent(listener)`: cada consent aprobado (usuario, cliente, audiencia) antes
+  de emitir su code, para revocar lo anterior de ese cliente sin tocar la cadena nueva (runner-host desvincula ahí su
+  máquina). un listener que lanza deja el consent sin code.
 
-topes por ip: `registration.perIpPerHour` en el dcr y 60/h en `GET /oauth/authorize`, que crea
-consents sin sesión. la ip es `x-real-ip`, que nginx-proxy sobrescribe con `$remote_addr` (nunca
-`x-forwarded-for`: su primer salto lo pone el cliente); un ipv6 cuenta por su /64, que es lo mínimo
-que recibe un cliente, y un ipv4-mapped como su ipv4. una app sin un proxy delante que la sobrescriba
-debe pasar `clientIp(c)` (p. ej. la ip del socket).
+topes por ip: `registration.perIpPerHour` en el dcr, 60/h en `GET /oauth/authorize`, que crea
+consents sin sesión, y 120/h en `POST /oauth/token` (`TOKEN_PER_IP_PER_HOUR`), antes de leer el cuerpo. la
+ip es `x-real-ip`, que nginx-proxy sobrescribe con `$remote_addr` (nunca `x-forwarded-for`: su primer salto
+lo pone el cliente); un ipv6 cuenta por su /64, que es lo mínimo que recibe un cliente, y un ipv4-mapped
+como su ipv4: `rateLimitKey(ip)`, exportada para que los topes propios de una app agrupen igual. una app
+sin un proxy delante que la sobrescriba debe pasar `clientIp(c)` (p. ej. la ip del socket).
+
+oauth-as va en la raíz, fuera del tope de `/api` de core-api: register, token y la decisión ponen el suyo
+(`OAUTH_BODY_MAX_BYTES`, 32 KiB; el dcr válido más grande ronda 21 KiB), 413 `invalid_request`.
 
 los consents pendientes van en memoria, como mucho 5 por cliente dcr y 1000 en total, y nunca se
 rechaza uno nuevo: cae el más viejo del propio cliente o, con el total lleno, uno caducado o el más
