@@ -29,6 +29,9 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
   decir `pending`, que **viaja como `paused`** (V0_RUNNER_STATE no tiene pending).
 - una credencial nueva con el mismo `machineId`, o que dice a cuál reemplaza (`replacesClientId`), adopta la fila
   (nombre, pausa y tope intactos), revoca la vieja y vuelve a sin confirmar.
+- un consent nuevo de un cliente ya vinculado (su client_id es público) desvincula su máquina en `tokens.onConsent`,
+  antes de que salga el code: la cadena vieja cae con sus runs y el claim del code nuevo crea otra fila, pending, con
+  su `events.machine` y contando para `maxMachinesPerUser`. el desvincular previo en `consent.grant` sobra (y no estorba).
 - un segmento que exige features que la máquina no anunció (`featuresNeeded`) devuelve el run a la cola con ellas en
   `requires` y el claim sale sin trabajo (el host falso lanza, para que lo vea la prueba de la app).
 - todo error va en el sobre v0. un run de otro usuario, de otra máquina o de otro segmento es 404, nunca 403. events de
@@ -43,7 +46,8 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
 `runConformance` (`./testing`) pasa un daemon sintético por http contra la app (en proceso, servida en 127.0.0.1, o
 ya escuchando en `baseUrl`): discovery, dcr (un redirect `javascript:` es 400), la puerta, pending → paused,
 aislamiento entre usuarios, events y result idempotentes, el mcp con un token per-run, uno sin run, uno ajeno y uno de
-otra audiencia, el scope del run, adjuntos de otra máquina y el consent retirado. lo de la app (su consent, crear un
+otra audiencia, el scope del run, adjuntos de otra máquina, el consent repetido de un cliente ya vinculado (vuelve a
+pending) y el consent retirado. lo de la app (su consent, crear un
 run, confirmar una máquina) lo hace su `ConformanceDriver`. con `daemon: { dir, expect }` corre además un
 duckhunt-runner construido, con un entorno aislado y un `claude` falso; en las pruebas de este paquete, con
 `RH_DAEMON_DIST=<dir del paquete>`.

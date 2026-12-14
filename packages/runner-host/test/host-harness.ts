@@ -8,7 +8,7 @@ import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { Hono, type Context } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { createMcpEndpoint, type McpAllow, type McpTool } from '@platform/mcp-server';
-import { createOAuthAs, defineOAuthTables, OAUTH_PATH } from '@platform/oauth-as';
+import { createOAuthAs, defineOAuthTables, OAUTH_PATH, type GrantRequest } from '@platform/oauth-as';
 import { RUNNER_PROTOCOL_HEADER, RUNNER_PROTOCOL_V0, V0_BACKEND, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
 import {
   createRunnerHost,
@@ -74,6 +74,8 @@ export interface HarnessExtra {
   allow?: McpAllow<Principal>;
   // el origen público; por defecto BASE (en loopback, el de la petición).
   base?: (c: Context) => string;
+  // lo que la app hace además al aprobar un consent (el desvincular previo de jevi).
+  onGrant?: (req: GrantRequest) => void;
 }
 
 export function harness(over: Partial<Opts> = {}, extra: HarnessExtra = {}) {
@@ -95,7 +97,10 @@ export function harness(over: Partial<Opts> = {}, extra: HarnessExtra = {}) {
         return [userA, userB].includes(id) ? { id } : null;
       },
       page: (c, view) => c.json(view),
-      grant: (_c, req) => ({ grant: { approvedBy: req.user.id } }),
+      grant: (_c, req) => {
+        extra.onGrant?.(req);
+        return { grant: { approvedBy: req.user.id } };
+      },
     },
   });
   const host = createRunnerHost<Kind, X, Host, Grant, Env>({

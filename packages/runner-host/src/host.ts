@@ -13,6 +13,9 @@
 // - la fila de la máquina nace en su primer claim. una credencial nueva de la misma máquina (machine_id) o una que dice a
 //   quién reemplaza (replacesClientId) adopta su fila (id, nombre, pausa y tope intactos), revoca la credencial vieja y
 //   vuelve a pending: un cliente dcr nuevo es otro consentimiento y se confirma otra vez.
+// - un consent nuevo de un cliente ya vinculado (su client_id es público: va en la url de /authorize) desvincula su
+//   máquina en tokens.onConsent, antes de que salga su code: la cadena vieja cae con sus runs y el claim del code nuevo
+//   crea otra fila, pending, con su aviso (events.machine) y contando para el tope. nunca hereda el «es mi ordenador».
 // - lo de la app que no viaja (RunSpec.host) y los adjuntos que viajaron viven en memoria por (run, segmento): tras un
 //   reinicio onResult recibe host undefined y la bajada de un adjunto de ese segmento es 404 (falla cerrado).
 // - un run lost sigue siendo de su máquina: su latido lo reabre, su informe lo cierra y su token per-run vale (el
@@ -148,6 +151,19 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     emitMachine(m);
     return { machine: m, canceled };
   }
+
+  // la máquina de (usuario, credencial) desvinculada, o la credencial revocada si nunca reclamó (null).
+  function release(userId: number, clientId: string): { machine: Machine<X>; canceled: Run<K, X>[] } | null {
+    const m = store.machineByClient(userId, clientId);
+    if (m) return unpairMachine(m);
+    opts.tokens.revokeClient(userId, clientId);
+    return null;
+  }
+
+  // un consent nuevo para la audiencia del runner es una cadena nueva: la vieja de ese cliente no sobrevive (cabecera).
+  opts.tokens.onConsent(({ userId, clientId, audience }) => {
+    if (audience === opts.runnerAudience) release(userId, clientId);
+  });
 
   // --- claim ---
 
@@ -427,13 +443,8 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
   }
 
   function unpair(caller: V0Caller<G>): UnpairResponseV0 {
-    const m = store.machineByClient(caller.userId, caller.clientId);
-    if (!m) {
-      opts.tokens.revokeClient(caller.userId, caller.clientId);
-      return { ok: true, runnerId: null, canceled: [] };
-    }
-    const out = unpairMachine(m);
-    return { ok: true, runnerId: String(m.id), canceled: out.canceled.map((r) => r.publicId) };
+    const out = release(caller.userId, caller.clientId);
+    return { ok: true, runnerId: out ? String(out.machine.id) : null, canceled: out?.canceled.map((r) => r.publicId) ?? [] };
   }
 
   async function attachment(caller: V0Caller<G>, publicId: string, n: number) {

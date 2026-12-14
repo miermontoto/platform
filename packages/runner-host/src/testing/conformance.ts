@@ -94,7 +94,7 @@ const FAKE_CLAUDE = '#!/bin/sh\ncase "$1" in --version) echo "2.1.0 (Claude Code
 const LIMIT_KEYS: (keyof V0Limits)[] = ['announceMax', 'eventBatchMax', 'eventBodyMaxChars', 'eventToolMaxChars', 'resultMaxChars', 'errorMaxChars', 'stderrTailMaxChars', 'requestBytesMax'];
 const RUN_ENDPOINTS = ['lease', 'events', 'result'];
 const ENDPOINT_PATH_RE = /^\/(?!\/)[A-Za-z0-9/_.{}-]*$/;
-const HTTP_STATUS = { ok: 200, badRequest: 400, unauthorized: 401, notFound: 404 } as const;
+const HTTP_STATUS = { ok: 200, created: 201, badRequest: 400, unauthorized: 401, notFound: 404 } as const;
 
 type Json = Record<string, unknown>;
 interface Daemon {
@@ -162,10 +162,11 @@ export async function runConformance(opts: ConformanceOptions): Promise<Conforma
   const register = (redirectUris: unknown) =>
     http(meta.registration_endpoint!, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'conformance', redirect_uris: redirectUris }) });
 
-  async function pair(user: ConformanceUser, resource = runnerResource): Promise<Daemon> {
-    const reg = await register([LOOPBACK_REDIRECT]);
-    check(reg.status === 201, `dcr: ${reg.status}`);
-    const clientId = String((await json(reg)).client_id);
+  // con clientId, un consent nuevo de un cliente ya registrado (su client_id es público).
+  async function pair(user: ConformanceUser, resource = runnerResource, registered?: string): Promise<Daemon> {
+    const reg = registered ? null : await register([LOOPBACK_REDIRECT]);
+    check(!reg || reg.status === HTTP_STATUS.created, `dcr: ${reg?.status}`);
+    const clientId = registered ?? String((await json(reg!)).client_id);
     const verifier = randomBytes(PKCE_BYTES).toString('base64url');
     const q = new URLSearchParams({
       response_type: 'code',
@@ -380,6 +381,24 @@ export async function runConformance(opts: ConformanceOptions): Promise<Conforma
         check((await wire(path, a1.bearer)).status === HTTP_STATUS.notFound, 'baja el adjunto de un segmento cerrado');
       } finally {
         await Promise.all([unpair(a1), unpair(a2), unpair(b)]);
+      }
+    });
+
+    await run('consent repetido: un cliente ya vinculado vuelve a pending y su cadena vieja cae', async () => {
+      const d = await confirmed('a');
+      let again: Daemon | null = null;
+      try {
+        again = await pair('a', runnerResource, d.clientId);
+        check((await wire(discovery.endpoints.claim!, d.bearer, announce)).status === HTTP_STATUS.unauthorized, 'la cadena vieja sigue reclamando');
+        const id = await driver.createRun('a');
+        const first = await claim(again);
+        check(first.run === null && first.state === 'paused', `hereda el «es mi ordenador»: run ${first.run?.id ?? null}, state ${first.state}`);
+        check(await driver.confirmMachine('a', again.clientId), 'confirmMachine');
+        const got = await claim(again);
+        check(got.run?.id === id, 'confirmada otra vez, no reclamó su run');
+        await close(again, got);
+      } finally {
+        await unpair(again ?? d);
       }
     });
 

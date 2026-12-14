@@ -93,6 +93,6 @@ test('conformidad: una política que deja reclamar a una máquina sin confirmar 
   assert.equal(report.ok, false);
   assert.deepEqual(
     report.cases.filter((c) => !c.ok).map((c) => c.name),
-    ['pending: una máquina sin confirmar no reclama (paused)'],
+    ['pending: una máquina sin confirmar no reclama (paused)', 'consent repetido: un cliente ya vinculado vuelve a pending y su cadena vieja cae'],
   );
 });
