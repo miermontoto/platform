@@ -1,0 +1,467 @@
+{
+  "source": {
+    "commit": "c7a41c826cf191bedeab208f6000721437af8957",
+    "migrations": 256
+  },
+  "tables": {
+    "run": [
+      {
+        "name": "id",
+        "type": "integer",
+        "notNull": true,
+        "primaryKey": true
+      },
+      {
+        "name": "user_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "kind",
+        "type": "text",
+        "notNull": true,
+        "default": "'investigate'"
+      },
+      {
+        "name": "input_text",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "status",
+        "type": "text",
+        "notNull": true,
+        "default": "'queued'"
+      },
+      {
+        "name": "runner_label",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "session_id",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "model",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "result",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "cost_usd",
+        "type": "real",
+        "notNull": false
+      },
+      {
+        "name": "num_turns",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "tool_calls",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "error",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "queued_at",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "claimed_at",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "started_at",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "last_heartbeat_at",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "ended_at",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "expires_at",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "created_at",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "updated_at",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "profile",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "segment_tool_calls",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "segment",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "session_cost_base",
+        "type": "real",
+        "notNull": false
+      },
+      {
+        "name": "isolation",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "runner_id",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "public_id",
+        "type": "text",
+        "notNull": false
+      }
+    ],
+    "runner": [
+      {
+        "name": "id",
+        "type": "integer",
+        "notNull": true,
+        "primaryKey": true
+      },
+      {
+        "name": "user_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "client_id",
+        "type": "text",
+        "notNull": true
+      },
+      {
+        "name": "machine_id",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "name",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "label",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "backend",
+        "type": "text",
+        "notNull": true,
+        "default": "'claude_code'"
+      },
+      {
+        "name": "version",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "backend_version",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "slots",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "paused",
+        "type": "integer",
+        "notNull": true,
+        "default": "false"
+      },
+      {
+        "name": "accepts",
+        "type": "text",
+        "notNull": true,
+        "default": "'all'"
+      },
+      {
+        "name": "max_slots",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "last_seen_at",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "created_at",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "updated_at",
+        "type": "integer",
+        "notNull": true
+      }
+    ],
+    "question": [
+      {
+        "name": "id",
+        "type": "integer",
+        "notNull": true,
+        "primaryKey": true
+      },
+      {
+        "name": "run_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "user_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "kind",
+        "type": "text",
+        "notNull": true
+      },
+      {
+        "name": "text",
+        "type": "text",
+        "notNull": true
+      },
+      {
+        "name": "options_json",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "status",
+        "type": "text",
+        "notNull": true,
+        "default": "'pending'"
+      },
+      {
+        "name": "answer_option_id",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "answer_text",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "expires_at",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "answered_at",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "created_at",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "form_json",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "answers_json",
+        "type": "text",
+        "notNull": false
+      }
+    ],
+    "segment": [
+      {
+        "name": "id",
+        "type": "integer",
+        "notNull": true,
+        "primaryKey": true
+      },
+      {
+        "name": "run_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "user_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "runner_id",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "segment",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "profile",
+        "type": "text",
+        "notNull": true
+      },
+      {
+        "name": "claimed_at",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "ended_at",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "cost_delta_usd",
+        "type": "real",
+        "notNull": false
+      },
+      {
+        "name": "tool_calls",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "reported_status",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "model",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "effort",
+        "type": "text",
+        "notNull": false
+      }
+    ],
+    "event": [
+      {
+        "name": "id",
+        "type": "integer",
+        "notNull": true,
+        "primaryKey": true
+      },
+      {
+        "name": "run_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "user_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "seq",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "kind",
+        "type": "text",
+        "notNull": true
+      },
+      {
+        "name": "tool",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "body",
+        "type": "text",
+        "notNull": true
+      },
+      {
+        "name": "created_at",
+        "type": "integer",
+        "notNull": true
+      }
+    ],
+    "message": [
+      {
+        "name": "id",
+        "type": "integer",
+        "notNull": true,
+        "primaryKey": true
+      },
+      {
+        "name": "run_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "user_id",
+        "type": "integer",
+        "notNull": true
+      },
+      {
+        "name": "kind",
+        "type": "text",
+        "notNull": true
+      },
+      {
+        "name": "body",
+        "type": "text",
+        "notNull": true
+      },
+      {
+        "name": "summary",
+        "type": "text",
+        "notNull": false
+      },
+      {
+        "name": "question_id",
+        "type": "integer",
+        "notNull": false
+      },
+      {
+        "name": "created_at",
+        "type": "integer",
+        "notNull": true
+      }
+    ]
+  }
+}
