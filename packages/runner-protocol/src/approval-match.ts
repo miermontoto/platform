@@ -15,8 +15,9 @@
 //   `--opción=valor`: `pnpm --filter api test`; nada si la orden ya es un lanzador: `npx vitest`, `node --test`):
 //   entonces el prefijo hasta él con comodín (`Bash(<prefijo>:*)`), sin acabar en una opción (`-c`, `-e`…) y nunca si
 //   otra de sus palabras (por su nombre base) es una shell, un envoltorio o un intérprete, también con versión (bash,
-//   env, sudo, xargs, npx, dlx, python3.12, node22…), ni si lleva un lanzador por su subcomando (uv run, pnpm exec,
-//   cargo run…): su prefijo dejaría pasar cualquier cosa. un runner de tests corre el código del repo por definición:
+//   env, sudo, xargs, npx, dlx, corepack, python3.12, node22…), ni si lleva un lanzador por su subcomando (uv run, pnpm
+//   exec, cargo run, docker run, kubectl exec, mise exec…) o empieza por una asignación de entorno (`NODE_OPTIONS=…
+//   pnpm test`): su prefijo dejaría pasar cualquier cosa. un runner de tests corre el código del repo por definición:
 //   su regla confía en el repo (lo de detrás aún elige ficheros o config que cargar). un comando con operadores,
 //   comillas, variables, escapes o comodines del cli (`*`, que en una regla «exacta» el cli leería como comodín) no
 //   ofrece regla: solo esa vez. approvalCovers vuelve a comprobar la forma de la regla (approvalOffered: una que no
@@ -50,16 +51,28 @@ const WRAPPER_COMMANDS: ReadonlySet<string> = new Set([
   'sudo', 'su', 'doas', 'nohup', 'timeout', 'nice', 'time', 'watch', 'xargs', 'parallel', 'ssh',
   'node', 'deno', 'bun', 'python', 'python3', 'perl', 'ruby', 'php', 'lua', 'awk', 'gawk', 'osascript',
   'tsx', 'ts-node', 'npx', 'pnpx', 'bunx', 'uvx', 'pipx', 'dlx', 'exec',
+  // R1b: corepack lanza el gestor de paquetes que se le nombre (`corepack pnpm dlx x`), pkgx el paquete que sea y
+  // nix-shell lo que lleve su --run.
+  'corepack', 'pkgx', 'nix-shell',
 ]);
 // intérpretes por su nombre, con o sin versión (python3.12, node22, perl5.36).
 const INTERPRETER_RE = /^(python|node|ruby|perl|php|pypy|lua)\d*(\.\d+)*$/;
-// lanzadores por su subcomando: `<orden> <subcomando>` ejecuta lo que venga detrás. sin `pnpm run`/`npm run`: los
-// scripts del repo son de fiar por diseño. npm create e innit son alias de npm init (npm 10, cmd-list).
+// lanzadores por su subcomando: `<orden> <subcomando>` ejecuta lo que venga detrás. sin `pnpm run`/`npm run` (ni
+// `mise run`): los scripts del repo son de fiar por diseño. npm create e innit son alias de npm init (npm 10, cmd-list).
+// R1b: contenedores y pods (la imagen y el comando los elige lo de detrás; `docker compose exec` casa por `docker exec`)
+// y los gestores de versiones o entornos que ejecutan un comando dentro (mise x es alias de mise exec).
 const LAUNCHER_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'uv run', 'uv tool', 'poetry run', 'pipenv run', 'pnpm exec', 'pnpm dlx', 'pnpm create', 'npm exec', 'npm x',
   'npm init', 'npm create', 'npm innit', 'yarn exec', 'yarn dlx', 'yarn create', 'yarn node', 'cargo run', 'go run',
   'bundle exec',
+  'docker exec', 'docker run', 'docker-compose exec', 'docker-compose run', 'podman exec', 'podman run',
+  'kubectl exec', 'kubectl run', 'kubectl debug', 'kubectl attach',
+  'mise exec', 'mise x', 'asdf exec', 'volta run', 'fnm exec', 'nvm exec', 'nvm run', 'hatch run', 'pdm run',
+  'rye run', 'conda run', 'pixi run', 'pixi exec', 'nix run', 'nix shell', 'nix develop',
 ]);
+// una asignación de entorno delante de la orden: el entorno elige lo que se carga o ejecuta (NODE_OPTIONS, LD_PRELOAD,
+// BASH_ENV, GIT_SSH_COMMAND…).
+const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // las opciones que un runner admite entre su orden y su subcomando (true: su valor va en la palabra siguiente), de su
 // ayuda o sus docs: pnpm 11 (-s es --sequential), npm 10 (-w es --workspace, no --workspace-root como en pnpm) y
 // yarn. cualquier otra, salvo un `--opción=valor`, no da prefijo: el cli real puede leer su siguiente palabra como
@@ -82,12 +95,13 @@ const LONG_OPTION_VALUE_RE = /^--[^=]+=/;
 const baseName = (token: string): string => token.slice(token.lastIndexOf('/') + 1);
 
 /** ¿alguna palabra de este prefijo ejecuta lo que venga detrás? una shell, un envoltorio o un intérprete (por su nombre
- *  base, también con versión; salvo en los índices de `named`, las palabras de un runner) o un lanzador por su
- *  subcomando con CUALQUIER palabra posterior que no sea una opción (`npm --foo x`, `npm --userconfig test x`). */
+ *  base, también con versión; salvo en los índices de `named`, las palabras de un runner), un lanzador por su
+ *  subcomando con CUALQUIER palabra posterior que no sea una opción (`npm --foo x`, `npm --userconfig test x`) o una
+ *  asignación de entorno delante de la orden (`FOO=1 git push`). */
 export const bashPrefixLaunches = (tokens: readonly string[], named: readonly number[] = []): boolean =>
   tokens.some((token, i) => {
     const name = baseName(token);
-    const runs = !named.includes(i) && (WRAPPER_COMMANDS.has(name) || INTERPRETER_RE.test(name));
+    const runs = !named.includes(i) && (WRAPPER_COMMANDS.has(name) || INTERPRETER_RE.test(name) || (i === 0 && ENV_ASSIGNMENT_RE.test(token)));
     return runs || tokens.slice(i + 1).some((t) => !OPTION_RE.test(t) && LAUNCHER_SUBCOMMANDS.has(`${name} ${t}`));
   });
 
