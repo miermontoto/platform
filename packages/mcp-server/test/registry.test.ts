@@ -87,3 +87,30 @@ test('al crearlo: nombres repetidos o una tool sin esquema que derivar lanzan', 
   assert.throws(() => createToolRegistry<Principal>({ tools: [search, search] as McpTool<Principal>[], allow: () => true }), /repetidos/);
   assert.throws(() => createToolRegistry<Principal>({ tools, allow: () => true }), /propose_meal no trae inputSchema/);
 });
+
+test('errorText decide el texto de un handler que lanza; por defecto, el message', async () => {
+  class Known extends Error {}
+  const boom = defineTool<Principal, { known: boolean }>({
+    name: 'boom',
+    description: '',
+    input: z.object({ known: z.boolean() }),
+    inputSchema: {},
+    access: TOOL_ACCESS.write,
+    handler: ({ input }) => {
+      throw input.known ? new Known('cuota agotada') : new Error('SQLITE_BUSY: database is locked');
+    },
+  });
+  const p = { userId: 1, scopes: [] };
+  const plain = createToolRegistry<Principal>({ tools: [boom as McpTool<Principal>], allow: () => true });
+  assert.deepEqual(await plain.call(p, 'boom', { known: false }), { content: [{ type: 'text', text: 'SQLITE_BUSY: database is locked' }], isError: true });
+  const seen: unknown[] = [];
+  const mapped = createToolRegistry<Principal>({
+    tools: [boom as McpTool<Principal>],
+    allow: () => true,
+    errorText: (err) => (seen.push(err), err instanceof Known ? err.message : 'error interno'),
+  });
+  assert.deepEqual(await mapped.call(p, 'boom', { known: true }), { content: [{ type: 'text', text: 'cuota agotada' }], isError: true });
+  assert.deepEqual(await mapped.call(p, 'boom', { known: false }), { content: [{ type: 'text', text: 'error interno' }], isError: true });
+  assert.equal(seen.length, 2);
+  assert.ok(seen.every((e) => e instanceof Error));
+});

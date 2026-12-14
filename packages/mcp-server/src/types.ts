@@ -6,7 +6,7 @@
 //   isError con status 200, nunca un error json-rpc: el agente lo lee y puede reintentar.
 // - la entrada la valida cualquier esquema con safeParse (zod 3 o 4) antes del handler; el json schema publicado
 //   es `inputSchema` si la tool lo trae (mismo orden de claves) o el que derive el endpoint (inputSchemaOf).
-// - el endpoint http (createMcpEndpoint: sin estado, json, 405 en GET y DELETE) es de P4b; aquí, sus opciones.
+// - el endpoint http (createMcpEndpoint, endpoint.ts): sin estado, json-rpc sobre POST, 405 en GET y DELETE.
 
 import type { Context, Env, Hono } from 'hono';
 import type { TOOL_ACCESS } from './constants.js';
@@ -89,6 +89,9 @@ export interface ToolRegistryOptions<P> {
   allow: McpAllow<P>;
   // el json schema de una tool sin `inputSchema` (p. ej. zod-to-json-schema); sin él, toda tool lo trae.
   inputSchemaOf?(input: McpInput<unknown>): JsonObject;
+  // el texto del isError de un handler que lanza; por defecto el message del Error (la convención de duckhunt: el
+  // handler lanza con un mensaje para el agente). una app que no quiere filtrar internos solo deja pasar los suyos.
+  errorText?(err: unknown): string;
 }
 
 /** el núcleo puro del endpoint: lo que lista y lo que ejecuta para quien llama. */
@@ -120,5 +123,5 @@ export interface McpEndpoint<E extends Env = Env> {
   router: Hono<E>;
 }
 
-/** createMcpEndpoint (P4b). */
+/** createMcpEndpoint (endpoint.ts). */
 export type CreateMcpEndpoint = <P, E extends Env = Env>(opts: McpEndpointOptions<P, E>) => McpEndpoint<E>;
