@@ -1,0 +1,39 @@
+# @platform/runner-host
+
+el host del cable agent-runner/0 de una app: tablas rh_*, política neutra (HostPolicy), el run v0 compuesto de un
+RunSpec y `createRunnerHost` (router v0, apis de la app, barrido, principal del mcp y las tools de preguntas). el host
+falso en memoria vive en `./testing`.
+
+## montarlo
+
+```ts
+const host = createRunnerHost({ getDb, tables, tokens: oauth.tokens, runnerAudience: 'runner', policy, prompts,
+  minFeatures, maxMachinesPerUser: 3, mcp: { serverName: 'app', audience: 'mcp', url: (c) => `${base(c)}/mcp`, scope: 'run' } });
+
+app.route(RUNNER_HOST_MOUNT, host.router);                              // /api/runner/v0/*
+app.get('/.well-known/agent-runner', (c) => c.json(host.discovery(c)));
+app.route('/mcp', createMcpEndpoint({ authenticate: (c) => host.principal(c) ?? personPrincipal(c),
+  tools: [...host.tools, ...appTools], /* … */ }).router);
+every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
+```
+
+- el router y el endpoint mcp ponen su propio tope de bytes, tras el bearer: el `bodyLimit` de core-api exime
+  `/api/runner/v0/*` y `/mcp`.
+- `getDb` es la misma conexión de better-sqlite3 que la de oauth-as: el claim emite el token per-run dentro de su
+  transacción y `revokeClient` anida como savepoint.
+- `baseUrl` es por defecto el origen de `mcp.url(c)`: el daemon exige discovery, oauth y mcp en el mismo origen.
+
+## decisiones del cable
+
+- la fila de la máquina nace en su primer claim; hasta que la app la confirma (`machines.confirm`) la política suele
+  decir `pending`, que **viaja como `paused`** (V0_RUNNER_STATE no tiene pending).
+- una credencial nueva con el mismo `machineId`, o que dice a cuál reemplaza (`replacesClientId`), adopta la fila
+  (nombre, pausa y tope intactos), revoca la vieja y vuelve a sin confirmar.
+- un segmento que exige features que la máquina no anunció (`featuresNeeded`) devuelve el run a la cola con ellas en
+  `requires` y el claim sale sin trabajo (el host falso lanza, para que lo vea la prueba de la app).
+- todo error va en el sobre v0. un run de otro usuario, de otra máquina o de otro segmento es 404, nunca 403. events de
+  un segmento superado o de un run cerrado es 409 (el daemon deja de subir).
+- un run `lost` sigue siendo de su máquina: su latido lo reabre, su informe lo cierra y su token per-run vale hasta que
+  el barrido lo pasa a failed (`RUN_LOST_TO_FAILED_MS`).
+- lo de la app que no viaja (`host` del segmento) y los adjuntos que viajaron viven en memoria: tras un reinicio
+  `onResult` recibe `host` undefined y la bajada de un adjunto de ese segmento es 404.

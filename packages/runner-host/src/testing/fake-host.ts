@@ -27,7 +27,7 @@ import type { FakeAnnounce, FakeDaemon, FakeHost, FakeHostOptions } from './type
 const FAKE_TOKEN_BYTES = 16;
 const FAKE_DAEMON_VERSION = '0.0.0-fake';
 const FAKE_MCP = { serverName: 'app', url: 'http://app.test/mcp', scope: 'run' };
-// el estado del cable sin run de cada estado de la máquina (pending: lo decide P4b; aquí, paused).
+// el estado del cable sin run de cada estado de la máquina (pending viaja como paused, como en createRunnerHost).
 const WIRE_STATE: Record<Exclude<MachineState, typeof MACHINE_STATE.ok>, V0RunnerState> = {
   [MACHINE_STATE.pending]: V0_RUNNER_STATE.paused,
   [MACHINE_STATE.paused]: V0_RUNNER_STATE.paused,

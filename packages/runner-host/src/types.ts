@@ -9,9 +9,9 @@
 // - minFeatures y RunCreate.requires los aplica el kit, no la política: una máquina sin minFeatures recibe
 //   upgrade_required y un run solo lo reclama una máquina que anunció sus requires (además de featuresNeeded de su
 //   segmento: adjuntos, fsRead:false).
-// - pending (vinculada, sin «es mi ordenador») no tiene estado en el cable v0: P4b decide si añade `pending` a
-//   V0_RUNNER_STATE (el daemon ya muestra tal cual un estado que no conoce) o la manda como paused.
-// - createRunnerHost es de P4b: aquí, sus opciones y lo que devuelve, para que una app (y createFakeHost) se escriba ya.
+// - pending (vinculada, sin «es mi ordenador») no tiene estado en el cable v0: viaja como paused (P4b; el protocolo no
+//   cambia en este carril), igual que en el host falso.
+// - createRunnerHost (host.ts) implementa estos tipos; P4b solo añadió opciones opcionales (baseUrl, retentionMs, now).
 
 import type { Context, Env, Hono } from 'hono';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -270,6 +270,13 @@ export interface RunnerHostOptions<K extends string, X extends HostExt, H, G, E 
   mcp: RunnerHostMcp<E>;
   // features que lista el discovery (además de las de minFeatures).
   features?: readonly string[];
+  // origen público (scheme + host [+ path]) sin barra final, el mismo que el baseUrl de oauth-as; por defecto el origen
+  // de mcp.url(c) (el daemon exige el mcp en el origen de la plataforma).
+  baseUrl?(c: Context<E>): string;
+  // runs cerrados más viejos que esto se purgan en sweep (por defecto RUN_RETENTION_MS).
+  retentionMs?: number;
+  // reloj (ms); por defecto Date.now.
+  now?(): number;
 }
 
 export interface RunnerHost<K extends string, X extends HostExt, G, E extends Env = Env> {
@@ -286,7 +293,7 @@ export interface RunnerHost<K extends string, X extends HostExt, G, E extends En
   principal(c: Context<E>): RunPrincipal<K, X, G> | null;
 }
 
-/** createRunnerHost (P4b). */
+/** createRunnerHost (host.ts). */
 export type CreateRunnerHost = <K extends string, X extends HostExt, H, G, E extends Env = Env, S extends Record<string, unknown> = Record<string, unknown>>(
   opts: RunnerHostOptions<K, X, H, G, E, S>,
 ) => RunnerHost<K, X, G, E>;
