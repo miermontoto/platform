@@ -9,7 +9,8 @@
 //
 // almacenamiento (storage): por defecto el del sdk, la cookie _oo_s_v2 con la sesión y un id anónimo durante un año.
 // BROWSER_STORAGE.memory deja la sesión en memoria (una por carga) sin id anónimo: ni cookie ni localStorage, pero el
-// sdk aún guarda en sessionStorage el id de la pestaña (_dd_tab_id, sin opción para quitarlo). none no arranca el rum.
+// sdk aún guarda en sessionStorage el id de la pestaña (_dd_tab_id, sin opción para quitarlo). none, o un valor que no
+// es ninguno de los tres (falla cerrado), no arranca el rum.
 //
 // en una app sveltekit:
 //   hooks.client.ts → initBrowserTelemetry({ service, version }) + handleError → captureError
@@ -45,18 +46,17 @@ const KIT_ASSETS = /\/_app\//;
 // ruta de sveltekit cuando ninguna casa (404 de cliente)
 const UNMATCHED_ROUTE = '(unmatched)';
 const PLATFORMS = new Set(['web', 'ios', 'android']);
-// lo que cada storage cambia de los defaults del sdk (none ni llega a arrancarlo)
-const STORAGE_INIT: Readonly<Record<BrowserStorage, Partial<RumInitConfiguration>>> = {
-  cookie: {},
-  memory: { sessionPersistence: 'memory', trackAnonymousUser: false },
-  none: {},
-};
+// lo que cada storage cambia de los defaults del sdk; sin entrada (none o un valor desconocido), no arranca
+const STORAGE_INIT: ReadonlyMap<string, Partial<RumInitConfiguration>> = new Map([
+  [BROWSER_STORAGE.cookie, {}],
+  [BROWSER_STORAGE.memory, { sessionPersistence: 'memory', trackAnonymousUser: false }],
+]);
 
 // llamadas hechas antes de que cargue el sdk (import dinámico): se aplican al cargar
 const pending: Array<(rum: Rum) => void> = [];
 let rum: Rum | null = null;
 let initialized = false;
-// storage none: sin sdk que cargue, las llamadas se descartan en vez de esperarlo
+// sin rum que arrancar (storage none o desconocido): las llamadas se descartan en vez de esperarlo
 let disabled = false;
 
 const call = (fn: (rum: Rum) => void): void => {
@@ -79,12 +79,15 @@ const originOf = (value: string): string => {
   }
 };
 
-/** la configuración del init del sdk, sin navegador: `api` es el origen de la api e `isApi` qué llamadas llevan traceparent. */
+/** la configuración del init del sdk, sin navegador: `api` es el origen de la api e `isApi` qué llamadas llevan
+ *  traceparent. null = no se arranca (storage none o uno que no existe). */
 export function rumInitConfiguration(
   { service, version, env = DEFAULT_ENV, storage = BROWSER_STORAGE.cookie }: Omit<BrowserTelemetryOptions, 'apiOrigin'>,
   api: string,
   isApi: (url: string) => boolean,
-): RumInitConfiguration {
+): RumInitConfiguration | null {
+  const persistence = STORAGE_INIT.get(storage);
+  if (!persistence) return null;
   return {
     applicationId: service,
     clientToken: PROXY_CLIENT_TOKEN,
@@ -105,7 +108,7 @@ export function rumInitConfiguration(
     allowedTracingUrls: [{ match: isApi, propagatorTypes: ['tracecontext'] }],
     traceSampleRate: 100,
     excludedActivityUrls: [KIT_ASSETS],
-    ...STORAGE_INIT[storage],
+    ...persistence,
   };
 }
 
@@ -113,21 +116,22 @@ export function rumInitConfiguration(
 export function initBrowserTelemetry(options: BrowserTelemetryOptions): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
-  if (options.storage === BROWSER_STORAGE.none) {
-    disabled = true;
-    pending.length = 0;
-    return;
-  }
   const { apiOrigin = '' } = options;
   const api = originOf(typeof apiOrigin === 'function' ? apiOrigin() : apiOrigin);
   const isApi = (url: string): boolean => {
     const { origin, pathname } = new URL(url, location.href);
     return (origin === location.origin || origin === api) && !KIT_ASSETS.test(pathname) && pathname !== RUM_PROXY_PATH;
   };
+  const config = rumInitConfiguration(options, api, isApi);
+  if (!config) {
+    disabled = true;
+    pending.length = 0;
+    return;
+  }
 
   import('@openobserve/browser-rum-slim')
     .then(({ openobserveRum }) => {
-      openobserveRum.init(rumInitConfiguration(options, api, isApi));
+      openobserveRum.init(config);
       openobserveRum.setGlobalContextProperty('app.platform', detectPlatform());
       rum = openobserveRum;
       pending.splice(0).forEach((fn) => fn(openobserveRum));

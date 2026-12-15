@@ -1,8 +1,8 @@
-// la configuración del init del rum (rumInitConfiguration), sin navegador: storage cookie es la de siempre y memory
-// solo añade lo que deja la sesión en memoria sin id anónimo.
+// la configuración del init del rum (rumInitConfiguration), sin navegador: storage cookie es la de siempre, memory
+// solo añade lo que deja la sesión en memoria sin id anónimo, y none o un valor desconocido no arrancan (null).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BROWSER_STORAGE, rumInitConfiguration } from '../src/browser/index.js';
+import { BROWSER_STORAGE, rumInitConfiguration, type BrowserStorage } from '../src/browser/index.js';
 import { RUM_PROXY_PATH } from '../src/wire.js';
 
 const API = 'https://api.app.test';
@@ -39,4 +39,10 @@ test('storage cookie, o sin storage: el init de siempre, con la persistencia y e
 test('storage memory: la sesión en memoria y sin id anónimo; lo demás igual', () => {
   const memory = rumInitConfiguration({ ...OPTIONS, storage: BROWSER_STORAGE.memory }, API, isApi);
   assert.deepEqual(memory, { ...BEFORE, sessionPersistence: 'memory', trackAnonymousUser: false });
+});
+
+test('storage none, o un valor que no es ninguno de los tres: falla cerrado, sin init (null)', () => {
+  for (const storage of [BROWSER_STORAGE.none, 'Memory', 'localStorage', 'constructor', '__proto__', '' as string]) {
+    assert.equal(rumInitConfiguration({ ...OPTIONS, storage: storage as BrowserStorage }, API, isApi), null, storage);
+  }
 });
