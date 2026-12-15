@@ -272,7 +272,7 @@ test('preguntas: un turno que acaba en failed o canceled cierra sus pendientes, 
   assert.deepEqual(await asked('ping', { status: 'failed', error: 'reintenta' }), [RUN_STATUS.queued, QUESTION_STATUS.canceled]);
 });
 
-test('ask_user: texto, etiquetas e ids sin control ni formato; fuera la opción que se queda vacía, y choice sin bastantes no se pregunta', async () => {
+test('ask_user: texto y etiquetas sin lo que esconde o da la vuelta a lo que se ve; ids ascii; etiquetas en blanco o repetidas, error', async () => {
   const h = harness();
   const a = await machine(h, h.userA);
   const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
@@ -288,36 +288,43 @@ test('ask_user: texto, etiquetas e ids sin control ni formato; fuera la opción 
     assert.ok(q, 'preguntó');
     return { text: q.text, options: q.optionsJson && JSON.parse(q.optionsJson) };
   };
-  const BIDI = '\u202E\u2066\u2067\u2068\u2069\u200E\u200F';
+  const choice = (options: object[]) => rejected({ kind: 'choice', text: '¿cuál?', options });
+  const BIDI = '‮⁦⁧⁨⁩‎‏';
+  // ignorables y lo que no es texto: selector de variante, etiquetas (U+E0000, U+E0041), uso privado, sustituto suelto
+  const UNSEEN = '️\u{E0000}\u{E0041}\uD800';
 
-  assert.deepEqual(await stored({ kind: 'yes_no', text: `  ¿${BIDI}sigo\u200B?\u0007\r\n\tvale\uFEFF\u0000  ` }), { text: '¿sigo?\n\tvale', options: null });
-  assert.match(String(await rejected({ kind: 'text', text: `${BIDI}\u200B\u0007` })), /text/, 'se queda sin texto');
-  const options = [
-    { id: 'a\u200B', label: `Una${BIDI}` },
-    { id: '\u202Eb', label: 'Otra\n' },
-    { id: '\u200B', label: 'sin id' },
-    { id: 'd', label: '\u2067\u2069 ' },
-  ];
-  assert.deepEqual((await stored({ kind: 'choice', text: '¿cuál?', options })).options, [
-    { id: 'a', label: 'Una' },
-    { id: 'b', label: 'Otra' },
-  ]);
-  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: options.slice(1) })), /options/, 'le queda una');
-  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: options.slice(2) })), /options/, 'no le queda ninguna');
-  const twins = [
-    { id: 'a', label: 'A' },
-    { id: 'a\u2060', label: 'B' },
-  ];
-  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: twins })), /repetidos/);
+  assert.deepEqual(await stored({ kind: 'yes_no', text: `  ¿${BIDI}sigo​?\u0007\r\n\tvale﻿\u0000  ` }), { text: '¿sigo?\n\tvale', options: null });
+  assert.equal((await stored({ kind: 'text', text: `uno dos tres${UNSEEN}` })).text, 'uno\ndos\ntres', 'U+2028 y U+2029, saltos');
+  assert.match(String(await rejected({ kind: 'text', text: `${BIDI}​\u0007` })), /text en blanco/);
+  assert.match(String(await rejected({ kind: 'text', text: '⠀ ㅤ' })), /text en blanco/, 'solo rellenos');
+
+  assert.deepEqual(
+    (await stored({ kind: 'choice', text: '¿cuál?', options: [{ id: 'tired-1', label: `Cansado${BIDI} ${UNSEEN}` }, { id: 'no_TIME', label: ' Sin​ tiempo\n' }] })).options,
+    [
+      { id: 'tired-1', label: 'Cansado' },
+      { id: 'no_TIME', label: 'Sin tiempo' },
+    ],
+  );
+  const ok = { id: 'b', label: 'B' };
+  for (const blank of ['ㅤ', '⠀', 'ᅟᅠﾠ', `${BIDI} ️`, '']) {
+    assert.match(String(await choice([{ id: 'a', label: blank }, ok])), /options\.0\.label: label en blanco/, JSON.stringify(blank));
+  }
+  for (const id of ['a​', 'sí', 'a b', '', 'x'.repeat(QUESTION_OPTION_ID_MAX_CHARS + 1), '‮b']) {
+    assert.match(String(await choice([{ id, label: 'A' }, ok])), /options\.0\.id: id: de 1 a/, JSON.stringify(id));
+  }
+  assert.match(String(await choice([{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }])), /ids de options repetidos/);
+  assert.match(String(await choice([{ id: 'a', label: 'Sí' }, { id: 'b', label: 'Sí' }])), /labels de options repetidos/, 'iguales tras NFC');
+  assert.match(String(await choice([{ id: 'a', label: 'Sí' }, { id: 'b', label: 'Sí️' }])), /labels de options repetidos/, 'iguales sin ignorables');
+  assert.match(String(await choice([{ id: 'a', label: 'A' }])), /options/, 'choice con una');
   // los topes, sobre lo que queda.
-  const ZW = '\u200B'.repeat(20);
+  const ZW = '​'.repeat(20);
   const long = 'x'.repeat(QUESTION_OPTION_LABEL_MAX_CHARS);
-  assert.equal(await rejected({ kind: 'choice', text: `${'¿'.repeat(QUESTION_TEXT_MAX_CHARS)}${ZW}`, options: [{ id: 'a', label: `${long}${ZW}` }, { id: `${'b'.repeat(QUESTION_OPTION_ID_MAX_CHARS)}${ZW}`, label: 'B' }] }), null);
-  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: [{ id: 'a', label: `${long}x` }, { id: 'b', label: 'B' }] })), /label/);
+  assert.equal(await rejected({ kind: 'choice', text: `${'¿'.repeat(QUESTION_TEXT_MAX_CHARS)}${ZW}`, options: [{ id: 'a', label: `${long}${ZW}` }, { id: 'b'.repeat(QUESTION_OPTION_ID_MAX_CHARS), label: 'B' }] }), null);
+  assert.match(String(await choice([{ id: 'a', label: `${long}x` }, ok])), /label/);
   assert.match(String(await rejected({ kind: 'text', text: '¿'.repeat(QUESTION_TEXT_MAX_CHARS + 1) })), /text/);
-  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: Array.from({ length: QUESTION_OPTIONS_MAX + 1 }, (_, i) => ({ id: `${i}`, label: `${i}` })) })), /options/);
-  assert.match(String(await rejected({ kind: 'yes_no', text: '¿sí?', options: twins.slice(0, 1) })), /options/);
-  assert.equal(h.host.questions.list(h.userA, { runId: run.id }).length, 3);
+  assert.match(String(await choice(Array.from({ length: QUESTION_OPTIONS_MAX + 1 }, (_, i) => ({ id: `o${i}`, label: `${i}` })))), /options/);
+  assert.match(String(await rejected({ kind: 'yes_no', text: '¿sí?', options: [ok] })), /options/);
+  assert.equal(h.host.questions.list(h.userA, { runId: run.id }).length, 4);
 });
 
 test('principal: solo un token per-run vigente de un run vivo; uno de cliente (sin run) o revocado no entra', async () => {
