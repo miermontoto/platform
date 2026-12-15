@@ -365,6 +365,7 @@ test('feed: runs.events por dueño, keyset por seq, con tope y filtro de clase, 
   assert.ok(!JSON.stringify(page({ after: 0, limit: RUN_FEED_PAGE_MAX })).includes('secreto'), 'sin body');
   const tools = page({ limit: 10, kinds: [AGENT_RUN_EVENT_KIND.tool] })!;
   assert.deepEqual(tools.events.map((e) => [e.seq, e.kind, e.tool]), [[2, 'tool', 'mcp__app__get_context'], [4, 'tool', 'mcp__app__reply']]);
+  assert.deepEqual(page({ limit: 10, kinds: [] })?.events, []);
   // con after: de menor a mayor; la página llena sigue en su último seq, la que no, en el último del feed.
   const first = page({ after: 1, limit: 2 })!;
   assert.deepEqual([first.events.map((e) => e.seq), first.next], [[2, 3], 3]);

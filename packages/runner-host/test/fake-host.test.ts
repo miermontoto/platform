@@ -282,6 +282,7 @@ test('feed como createRunnerHost: runs.events por dueño, keyset por seq, filtro
   assert.deepEqual([first.events.map((e) => e.seq), first.next], [[2, 3], 3]);
   const rest = host.runs.events(USER, run.id, { after: first.next, limit: 2, kinds: [AGENT_RUN_EVENT_KIND.tool] })!;
   assert.deepEqual([rest.events.map((e) => e.seq), rest.next], [[4], 5]);
+  assert.deepEqual(host.runs.events(USER, run.id, { limit: 10, kinds: [] })?.events, []);
   assert.equal(host.runs.events(OTHER, run.id, { limit: 10 }), null);
 });
 

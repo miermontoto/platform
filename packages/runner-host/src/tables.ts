@@ -365,14 +365,17 @@ export type RunRow = Omit<CoreTables['runs']['$inferSelect'], 'publicId'> & { pu
 /** si el segmento en curso pasó su timeout y la gracia del informe: el kit lo cierra (lease, barrido) y su token no vale. */
 export const segmentOverdue = (run: Pick<RunRow, 'deadlineAt'>, nowMs: number): boolean =>
   run.deadlineAt !== null && nowMs > run.deadlineAt.getTime() + RUN_SEGMENT_GRACE_MS;
+export type MachineRow = CoreTables['runners']['$inferSelect'];
+export type QuestionRow = CoreTables['questions']['$inferSelect'];
+export type SegmentRow = CoreTables['segments']['$inferSelect'];
+export type EventRow = CoreTables['events']['$inferSelect'];
+export type MessageRow = CoreTables['messages']['$inferSelect'];
 
 /** el tope de una página del feed (RunsApi.events): de 1 a RUN_FEED_PAGE_MAX. */
 export const feedPageLimit = (limit: number): number => Math.min(Math.max(Math.floor(limit), 1), RUN_FEED_PAGE_MAX);
 /** el `after` de la página siguiente (RunFeedPage.next). */
 export const feedNext = (events: readonly { seq: number }[], after: number | undefined, limit: number, lastSeq: number): number =>
   after !== undefined && events.length === limit ? events[events.length - 1]!.seq : lastSeq;
-export type MachineRow = CoreTables['runners']['$inferSelect'];
-export type QuestionRow = CoreTables['questions']['$inferSelect'];
 
 /** las opciones guardadas de una pregunta (las de choice); [] sin ellas o con un options_json que no se lee. */
 export const questionOptions = (q: Pick<QuestionRow, 'optionsJson'>): { id: string; label: string }[] => {
@@ -385,9 +388,6 @@ export const questionOptions = (q: Pick<QuestionRow, 'optionsJson'>): { id: stri
 };
 /** optionId es una opción de la pregunta `q`. */
 export const isQuestionOption = (q: Pick<QuestionRow, 'optionsJson'> | null, optionId: string): boolean => !!q && questionOptions(q).some((o) => o.id === optionId);
-export type SegmentRow = CoreTables['segments']['$inferSelect'];
-export type EventRow = CoreTables['events']['$inferSelect'];
-export type MessageRow = CoreTables['messages']['$inferSelect'];
 
 /** las columnas propias de una app, de sus tablas: `RunnerHostExtOf<typeof tables>` es la X de HostPolicy<K, X, H>. */
 export type RunnerHostExtOf<T extends { runs: { $inferSelect: object }; runners: { $inferSelect: object } }> = {
