@@ -3,8 +3,15 @@
 // contra el jwks del emisor con jose. es agnóstico al transporte: beginLogin devuelve
 // el state/verifier/nonce y cada app decide dónde guardarlos (cookie httpOnly corta),
 // y completeLogin los recibe de vuelta. las apps mantienen su propia sesión local.
+// frescura (oidc core §3.1.2.1 y §3.1.3.7), opt-in: con maxAge en beginLogin el emisor
+// re-autentica si su sesión es más vieja, y con el mismo maxAge en completeLogin el id_token
+// tiene que traer un auth_time dentro de él.
 import { createHash, randomBytes } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+// margen del auth_time: el reloj del emisor y lo que tarda el callback tras el login
+const AUTH_TIME_SKEW_S = 60;
+const MS_PER_S = 1000;
 
 export interface OidcConfig {
   // emisor, p.ej. https://id.mier.info (sin barra final; se normaliza igual)
@@ -25,6 +32,8 @@ export interface OidcClaims {
   picture: string | null;
   // id_token crudo, por si la app quiere guardarlo para el end_session (logout global)
   idToken: string;
+  // auth_time del id_token (segundos unix) si lo trae: cuándo se autenticó en el emisor
+  authTime?: number;
 }
 
 // datos que la app persiste entre beginLogin y el callback (cookie corta httpOnly)
@@ -33,6 +42,8 @@ export interface LoginStart {
   state: string;
   codeVerifier: string;
   nonce: string;
+  // el max_age pedido, para devolverlo a completeLogin
+  maxAge?: number;
 }
 
 interface Discovery {
@@ -51,6 +62,8 @@ export interface OidcClient {
     expectedState: string;
     codeVerifier: string;
     nonce: string;
+    // el maxAge de beginLogin (segundos): exige un auth_time no más viejo
+    maxAge?: number;
   }): Promise<OidcClaims>;
   endSessionUrl(opts: {
     idTokenHint?: string;
@@ -97,10 +110,16 @@ export function createOidcClient(cfg: OidcConfig): OidcClient {
       // prompt=login / max_age para re-autenticación forzada (step-up)
       if (opts.prompt) params.set('prompt', opts.prompt);
       if (opts.maxAge !== undefined) params.set('max_age', String(opts.maxAge));
-      return { url: `${d.authorization_endpoint}?${params.toString()}`, state, codeVerifier, nonce };
+      return {
+        url: `${d.authorization_endpoint}?${params.toString()}`,
+        state,
+        codeVerifier,
+        nonce,
+        ...(opts.maxAge !== undefined ? { maxAge: opts.maxAge } : {}),
+      };
     },
 
-    async completeLogin({ code, state, expectedState, codeVerifier, nonce }) {
+    async completeLogin({ code, state, expectedState, codeVerifier, nonce, maxAge }) {
       // binding de navegador: el state de la url debe igualar el que guardó la app
       if (!state || state !== expectedState) throw new Error('oidc: state no coincide');
       const d = await discover();
@@ -126,6 +145,16 @@ export function createOidcClient(cfg: OidcConfig): OidcClient {
       const { payload } = await jwtVerify(tokens.id_token, jwks!, { issuer: d.issuer, audience: cfg.clientId });
       if (nonce && payload.nonce !== nonce) throw new Error('oidc: nonce no coincide');
       if (!payload.sub) throw new Error('oidc: id_token sin sub');
+      const authTime =
+        typeof payload.auth_time === 'number' && Number.isFinite(payload.auth_time) ? payload.auth_time : undefined;
+      if (maxAge !== undefined) {
+        // con max_age, auth_time es obligatorio y no más viejo que él (ni del futuro)
+        if (authTime === undefined) throw new Error('oidc: id_token sin auth_time y se pidió max_age');
+        const now = Date.now() / MS_PER_S;
+        if (authTime > now + AUTH_TIME_SKEW_S || now - authTime > maxAge + AUTH_TIME_SKEW_S) {
+          throw new Error('oidc: auth_time fuera de max_age');
+        }
+      }
       return {
         sub: String(payload.sub),
         email: typeof payload.email === 'string' ? payload.email.toLowerCase() : null,
@@ -133,6 +162,7 @@ export function createOidcClient(cfg: OidcConfig): OidcClient {
         name: typeof payload.name === 'string' ? payload.name : null,
         picture: typeof payload.picture === 'string' ? payload.picture : null,
         idToken: tokens.id_token,
+        ...(authTime !== undefined ? { authTime } : {}),
       };
     },
 
