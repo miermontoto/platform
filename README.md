@@ -210,6 +210,10 @@ trackNavigations({ beforeNavigate, afterNavigate });
 deps: la web declara `@platform/observability` y la api `fflate` (zip de los maps; externo en tsup,
 como los `@opentelemetry/*`).
 
+almacenamiento en el navegador (`storage`, `BROWSER_STORAGE`): por defecto `cookie`, la del sdk (`_oo_s_v2`: sesión
+e id anónimo, un año). `memory` guarda la sesión en memoria (una por carga) y no sigue al usuario anónimo: ni cookie
+ni localStorage, aunque el sdk aún pone el id de la pestaña en sessionStorage (`_dd_tab_id`). `none` ni arranca el rum.
+
 ### orgs y bases de datos
 
 una org de openobserve por app (`sis`, `duckhunt`, `carreterinas`): la del path de su
