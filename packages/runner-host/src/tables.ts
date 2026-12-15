@@ -17,7 +17,7 @@
 import { randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { index, integer, real, sqliteTable, text, uniqueIndex, type AnySQLiteColumn, type SQLiteColumnBuilderBase } from 'drizzle-orm/sqlite-core';
-import type { AgentPromptProfile, AgentRunIsolation, RunEffort, V0BackendInfo } from '@platform/runner-protocol';
+import { AGENT_RUN_EVENT_KIND, type AgentPromptProfile, type AgentRunEventKind, type AgentRunIsolation, type RunEffort, type V0BackendInfo } from '@platform/runner-protocol';
 import {
   MACHINE_ACCEPTS_ALL,
   QUESTION_STATUS,
@@ -33,6 +33,7 @@ import {
   type RhTable,
   type RunStatus,
 } from './constants.js';
+import type { RunFeedQuery } from './types.js';
 
 /** una columna del núcleo tal como la ve PRAGMA table_info. */
 export interface RhColumnSpec {
@@ -371,8 +372,15 @@ export type SegmentRow = CoreTables['segments']['$inferSelect'];
 export type EventRow = CoreTables['events']['$inferSelect'];
 export type MessageRow = CoreTables['messages']['$inferSelect'];
 
-/** el tope de una página del feed (RunsApi.events): de 1 a RUN_FEED_PAGE_MAX. */
-export const feedPageLimit = (limit: number): number => Math.min(Math.max(Math.floor(limit), 1), RUN_FEED_PAGE_MAX);
+const FEED_KINDS: ReadonlySet<string> = new Set(Object.values(AGENT_RUN_EVENT_KIND));
+/** la consulta del feed saneada (RunsApi.events), igual en los dos hosts: limit de 1 a RUN_FEED_PAGE_MAX (sin un
+ *  número finito, el tope); un after que no es un entero seguro ≥ 0 cuenta como sin after (la cola); kinds, solo las
+ *  clases que existen. */
+export const feedQuery = (q: RunFeedQuery): RunFeedQuery & { limit: number } => ({
+  limit: Number.isFinite(q.limit) ? Math.min(Math.max(Math.floor(q.limit), 1), RUN_FEED_PAGE_MAX) : RUN_FEED_PAGE_MAX,
+  ...(Number.isSafeInteger(q.after) && q.after! >= 0 ? { after: q.after } : {}),
+  ...(q.kinds === undefined ? {} : { kinds: Array.isArray(q.kinds) ? q.kinds.filter((k): k is AgentRunEventKind => FEED_KINDS.has(k)) : [] }),
+});
 /** el `after` de la página siguiente (RunFeedPage.next). */
 export const feedNext = (events: readonly { seq: number }[], after: number | undefined, limit: number, lastSeq: number): number =>
   after !== undefined && events.length === limit ? events[events.length - 1]!.seq : lastSeq;

@@ -50,8 +50,9 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
 
 - `runs.events(userId, runId, { after?, limit, kinds? })`: el estado del run y una página de su feed por dueño, sin
   ningún body (`{ seq, kind, tool, createdAt }`): con `after`, los de seq mayor; sin él, los `limit` últimos (de 1 a
-  `RUN_FEED_PAGE_MAX`); `kinds: [AGENT_RUN_EVENT_KIND.tool]` deja solo las tool calls. `next` es el `after` del
-  sondeo siguiente. null = no existe o es de otro.
+  `RUN_FEED_PAGE_MAX`; uno no finito, el tope); `kinds: [AGENT_RUN_EVENT_KIND.tool]` deja solo las tool calls (una
+  clase que no existe no cuenta). un `after` que no es un entero seguro ≥ 0 cuenta como sin `after`. `next` es el
+  `after` del sondeo siguiente. null = no existe o es de otro.
 - `runnerHostTools({ questions, liveAnswer? })`: las tools del kit (`ask_user`, `get_answer`) sobre cualquier
   `QuestionsApi`. `RunnerHost.tools` y `FakeHost.tools` son esas sobre las suyas: con el host falso una app prueba sus
   preguntas, y su modo de desarrollo pregunta, sin http. como el de verdad, el `sweep` del falso pasa a lost el run sin

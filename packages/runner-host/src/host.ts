@@ -77,7 +77,7 @@ import {
 } from './constants.js';
 import { createV0Router, type V0Caller, type V0Core, type V0Outcome } from './router.js';
 import { RUN_CLOSED_STATUSES, RunnerHostStore } from './store.js';
-import { feedNext, feedPageLimit, isQuestionOption, newRunPublicId, segmentOverdue } from './tables.js';
+import { feedNext, feedQuery, isQuestionOption, newRunPublicId, segmentOverdue } from './tables.js';
 import { runnerHostTools } from './tools.js';
 import type { ClaimBodyV0 } from './wire.js';
 import { V0_HOST_LIMITS } from './wire.js';
@@ -522,13 +522,13 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     get: (userId, runId) => store.run(userId, runId),
     getByPublicId: (userId, publicId) => store.runByPublicId(userId, publicId),
     list: (userId, o = {}) => store.runs(userId, o),
-    events: (userId, runId, q) =>
+    events: (userId, runId, query) =>
       store.tx(() => {
         const run = store.run(userId, runId);
         if (!run) return null;
-        const limit = feedPageLimit(q.limit);
-        const events = store.feedPage(run.id, { ...q, limit });
-        return { status: run.status, events, next: feedNext(events, q.after, limit, store.lastSeq(run.id)) };
+        const q = feedQuery(query);
+        const events = store.feedPage(run.id, q);
+        return { status: run.status, events, next: feedNext(events, q.after, q.limit, store.lastSeq(run.id)) };
       }),
     reply(userId, runId, input) {
       const run = store.run(userId, runId);

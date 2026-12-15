@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { eq } from 'drizzle-orm';
 import { defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
 import { z } from 'zod';
-import { AGENT_RUN_EVENT_KIND } from '@platform/runner-protocol';
+import { AGENT_RUN_EVENT_BATCH_MAX, AGENT_RUN_EVENT_KIND, type AgentRunEventKind } from '@platform/runner-protocol';
 import {
   MESSAGE_KIND,
   QUESTION_OPTION_ID_MAX_CHARS,
@@ -24,7 +24,7 @@ import {
   RUNNER_HOST_TOOL,
   type RunFeedQuery,
 } from '../src/index.js';
-import { feedPageLimit } from '../src/tables.js';
+import { feedQuery } from '../src/tables.js';
 import { BASE, claim, harness, machine, policy, rhTables, runToken, SEGMENT_TIMEOUT_MS, segmentPolicy, type Kind, type Principal } from './host-harness.js';
 
 const MINUTE = 60_000;
@@ -380,11 +380,34 @@ test('feed: runs.events por dueño, keyset por seq, con tope y filtro de clase, 
   assert.deepEqual([rest.events.map((e) => e.seq), rest.next], [[4], 5]);
   assert.deepEqual(page({ after: rest.next, limit: 2 }), { status: RUN_STATUS.running, events: [], next: 5 });
   assert.deepEqual(page({ limit: 0 })?.events.map((e) => e.seq), [5], 'como mínimo uno');
-  assert.deepEqual([feedPageLimit(10 * RUN_FEED_PAGE_MAX), feedPageLimit(2.7)], [RUN_FEED_PAGE_MAX, 2]);
+  assert.deepEqual([feedQuery({ limit: 10 * RUN_FEED_PAGE_MAX }).limit, feedQuery({ limit: 2.7 }).limit], [RUN_FEED_PAGE_MAX, 2]);
   assert.equal(page({ limit: 10 }, h.userB), null, 'de otro usuario');
   assert.equal(h.host.runs.events(h.userA, run.id + 1, { limit: 10 }), null);
   const empty = h.host.runs.create({ userId: h.userA, kind: 'ping' });
   assert.deepEqual(h.host.runs.events(h.userA, empty.id, { limit: 10 }), { status: RUN_STATUS.queued, events: [], next: 0 });
+});
+
+test('feed: un limit no finito es el tope, un after raro cuenta como sin after y kinds solo las clases que existen', async () => {
+  const h = harness();
+  const a = await machine(h, h.userA);
+  const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  await claim(h, a);
+  const total = RUN_FEED_PAGE_MAX + 5;
+  const sent = Array.from({ length: total }, (_, i) => ({ seq: i + 1, kind: i % 2 ? 'tool' : 'text', body: 'x', ...(i % 2 ? { tool: 't' } : {}) }));
+  for (let i = 0; i < total; i += AGENT_RUN_EVENT_BATCH_MAX) {
+    assert.equal((await h.v0(`/runs/${run.publicId}/events`, a.bearer, { segment: 1, events: sent.slice(i, i + AGENT_RUN_EVENT_BATCH_MAX) })).status, 200);
+  }
+  const page = (q: RunFeedQuery) => h.host.runs.events(h.userA, run.id, q);
+  const full = page({ limit: RUN_FEED_PAGE_MAX })!;
+  assert.equal(full.events.length, RUN_FEED_PAGE_MAX);
+  for (const limit of [NaN, Infinity, -Infinity, '10' as unknown as number]) assert.deepEqual(page({ limit }), full, String(limit));
+  const tail = page({ limit: 3 });
+  for (const after of [-1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 2, '3' as unknown as number]) assert.deepEqual(page({ after, limit: 3 }), tail, String(after));
+  const tools = page({ limit: 3, kinds: [AGENT_RUN_EVENT_KIND.tool] });
+  assert.deepEqual(page({ limit: 3, kinds: [AGENT_RUN_EVENT_KIND.tool, 'bogus' as AgentRunEventKind] }), tools);
+  assert.deepEqual(page({ limit: 3, kinds: ['bogus' as AgentRunEventKind] })?.events, []);
+  assert.deepEqual(page({ limit: 3, kinds: 'tool' as unknown as AgentRunEventKind[] })?.events, []);
+  assert.deepEqual(feedQuery({ after: 4.5, limit: NaN, kinds: ['tool', 'bogus' as AgentRunEventKind] }), { limit: RUN_FEED_PAGE_MAX, kinds: ['tool'] });
 });
 
 test('apis: crear con columnas propias, listar, cancelar, máquinas por usuario', async () => {

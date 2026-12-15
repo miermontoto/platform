@@ -23,7 +23,7 @@ import {
   type MachineState,
   type MessageKind,
 } from '../constants.js';
-import { feedNext, feedPageLimit, isQuestionOption, newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
+import { feedNext, feedQuery, isQuestionOption, newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
 import { runnerHostTools } from '../tools.js';
 import type { HostExt, Machine, NoExt, QuestionsApi, ResultDecision, Run, RunSpec } from '../types.js';
 import type { FakeAnnounce, FakeDaemon, FakeHost, FakeHostOptions } from './types.js';
@@ -415,14 +415,14 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
           .sort((a, b) => b.id - a.id)
           .slice(0, o.limit)
           .map(copy),
-      events(userId, runId, q) {
+      events(userId, runId, query) {
         const run = runOf(userId, runId);
         if (!run) return null;
-        const limit = feedPageLimit(q.limit);
+        const q = feedQuery(query);
         const own = feed.filter((e) => e.runId === run.id);
         const matching = own.filter((e) => (q.after === undefined || e.seq > q.after) && (!q.kinds || q.kinds.includes(e.kind as AgentRunEventKind)));
-        const events = (q.after === undefined ? matching.slice(-limit) : matching.slice(0, limit)).map(({ seq, kind, tool, createdAt }) => ({ seq, kind, tool, createdAt }));
-        return { status: run.status, events, next: feedNext(events, q.after, limit, Math.max(0, ...own.map((e) => e.seq))) };
+        const events = (q.after === undefined ? matching.slice(-q.limit) : matching.slice(0, q.limit)).map(({ seq, kind, tool, createdAt }) => ({ seq, kind, tool, createdAt }));
+        return { status: run.status, events, next: feedNext(events, q.after, q.limit, Math.max(0, ...own.map((e) => e.seq))) };
       },
       reply(userId, runId, input) {
         const run = runOf(userId, runId);

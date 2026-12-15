@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { createToolRegistry, defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
-import { AGENT_RUN_EVENT_KIND, V0_ATTACHMENTS_DIR_TOKEN, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
+import { AGENT_RUN_EVENT_KIND, V0_ATTACHMENTS_DIR_TOKEN, V0_FEATURE, type AgentRunEventKind, type ToolsetV1 } from '@platform/runner-protocol';
 import {
   MACHINE_STATE,
   QUESTION_TTL_MS,
   RESULT_ACTION,
   RH_CLOSE_REASON,
   RUN_HEARTBEAT_TIMEOUT_MS,
+  RUN_FEED_PAGE_MAX,
   RUN_LOST_TO_FAILED_MS,
   RUN_SEGMENT_GRACE_MS,
   RUN_STATUS,
@@ -19,6 +20,7 @@ import {
   type HostPolicy,
   type PromptComposer,
   type RunHooks,
+  type RunFeedQuery,
   type RunPrincipal,
 } from '../src/index.js';
 import { createFakeHost, type FakeHostOptions } from '../src/testing/index.js';
@@ -284,6 +286,26 @@ test('feed como createRunnerHost: runs.events por dueño, keyset por seq, filtro
   assert.deepEqual([rest.events.map((e) => e.seq), rest.next], [[4], 5]);
   assert.deepEqual(host.runs.events(USER, run.id, { limit: 10, kinds: [] })?.events, []);
   assert.equal(host.runs.events(OTHER, run.id, { limit: 10 }), null);
+});
+
+test('feed como createRunnerHost: un limit no finito es el tope (no todo), un after raro, sin after; kinds, las que existen', async () => {
+  const host = app();
+  const run = host.runs.create({ userId: USER, kind: 'ping' });
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  const claimed = (await d.claim()).run!;
+  const total = RUN_FEED_PAGE_MAX + 5;
+  d.events(claimed.id, { segment: 1, events: Array.from({ length: total }, (_, i) => ({ seq: i + 1, kind: i % 2 ? 'tool' : 'text', body: 'x', ...(i % 2 ? { tool: 't' } : {}) })) });
+  const page = (q: RunFeedQuery) => host.runs.events(USER, run.id, q);
+  const full = page({ limit: RUN_FEED_PAGE_MAX })!;
+  assert.equal(full.events.length, RUN_FEED_PAGE_MAX);
+  for (const limit of [NaN, Infinity, -Infinity, '10' as unknown as number]) assert.deepEqual(page({ limit }), full, String(limit));
+  const tail = page({ limit: 3 });
+  for (const after of [-1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 2, '3' as unknown as number]) assert.deepEqual(page({ after, limit: 3 }), tail, String(after));
+  const tools = page({ limit: 3, kinds: [AGENT_RUN_EVENT_KIND.tool] });
+  assert.deepEqual(page({ limit: 3, kinds: [AGENT_RUN_EVENT_KIND.tool, 'bogus' as AgentRunEventKind] }), tools);
+  assert.deepEqual(page({ limit: 3, kinds: ['bogus' as AgentRunEventKind] })?.events, []);
+  assert.deepEqual(page({ limit: 3, kinds: 'tool' as unknown as AgentRunEventKind[] })?.events, []);
 });
 
 type P = RunPrincipal<Kind, X, null>;
