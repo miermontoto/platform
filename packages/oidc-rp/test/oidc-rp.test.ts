@@ -79,15 +79,23 @@ test('sin max_age: los claims de siempre; authTime solo si el id_token trae un a
   assert.deepEqual([sent.get('grant_type'), sent.get('code'), sent.get('code_verifier')], ['authorization_code', 'c0de', 'v']);
 });
 
-test('beginLogin: max_age solo si se pide, y vuelve en LoginStart para completeLogin', async () => {
+test('beginLogin: max_age solo si se pide; LoginStart no lo lleva (lo que guarda el navegador no decide la frescura)', async () => {
   const plain = await client.beginLogin();
   assert.equal(new URL(plain.url).searchParams.get('max_age'), null);
-  assert.ok(!('maxAge' in plain));
   for (const maxAge of [0, 5 * MINUTE_S]) {
     const start = await client.beginLogin({ maxAge });
     assert.equal(new URL(start.url).searchParams.get('max_age'), String(maxAge));
-    assert.equal(start.maxAge, maxAge);
+    assert.deepEqual(Object.keys(start).sort(), ['codeVerifier', 'nonce', 'state', 'url']);
   }
+});
+
+test('el maxAge del servidor manda: un auth_time viejo no pasa aunque el login arrancara sin max_age (url editada)', async () => {
+  const SERVER_MAX_AGE = 5 * MINUTE_S;
+  const start = await client.beginLogin();
+  idToken = await sign({ auth_time: nowS() - 2 * SERVER_MAX_AGE });
+  const back = { code: 'c0de', state: start.state, expectedState: start.state, codeVerifier: start.codeVerifier, nonce: NONCE };
+  await assert.rejects(client.completeLogin({ ...back, maxAge: SERVER_MAX_AGE }), /max_age/);
+  assert.equal((await client.completeLogin(back)).sub, SUB, 'sin maxAge del servidor, el login de siempre');
 });
 
 test('con max_age: auth_time obligatorio y dentro de max_age con su margen, nunca del futuro', async () => {

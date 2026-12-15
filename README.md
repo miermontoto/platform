@@ -21,7 +21,9 @@ packages/
   auth/       tabla canónica de sesiones + servicio de ciclo de vida + caja de secretos
               (aes-256-gcm con kid, para columnas cifradas)
   oidc-rp/    cliente oidc (relying party) contra mier id: code + pkce, id_token verificado con
-              jose, su auth_time y max_age opt-in (con él, completeLogin exige un auth_time reciente)
+              jose, su auth_time y max_age opt-in (con él, completeLogin exige un auth_time reciente).
+              el maxAge de completeLogin es política del servidor (constante del flujo o estado del
+              servidor), nunca algo que guarde el navegador: max_age se puede quitar de la url
   oauth-as/   servidor de autorización oauth 2.1 de una app para el daemon del runner y
               clientes mcp: dcr, pkce s256, resource por audiencia, consent del host, refresh
               con rotación y tokens per-run revocables (licencia propia: polyform-nc)

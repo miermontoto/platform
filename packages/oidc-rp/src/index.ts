@@ -5,7 +5,9 @@
 // y completeLogin los recibe de vuelta. las apps mantienen su propia sesión local.
 // frescura (oidc core §3.1.2.1 y §3.1.3.7), opt-in: con maxAge en beginLogin el emisor
 // re-autentica si su sesión es más vieja, y con el mismo maxAge en completeLogin el id_token
-// tiene que traer un auth_time dentro de él.
+// tiene que traer un auth_time dentro de él. ese maxAge de completeLogin sale de la política del
+// servidor (una constante del flujo o estado del servidor), nunca de lo que guarda el navegador:
+// quien edita la url quita max_age y el emisor emite en silencio con el auth_time viejo.
 import { createHash, randomBytes } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
@@ -42,8 +44,6 @@ export interface LoginStart {
   state: string;
   codeVerifier: string;
   nonce: string;
-  // el max_age pedido, para devolverlo a completeLogin
-  maxAge?: number;
 }
 
 interface Discovery {
@@ -55,6 +55,7 @@ interface Discovery {
 }
 
 export interface OidcClient {
+  /** maxAge (segundos) pide max_age al emisor. */
   beginLogin(opts?: { prompt?: string; maxAge?: number }): Promise<LoginStart>;
   completeLogin(params: {
     code: string;
@@ -62,7 +63,8 @@ export interface OidcClient {
     expectedState: string;
     codeVerifier: string;
     nonce: string;
-    // el maxAge de beginLogin (segundos): exige un auth_time no más viejo
+    /** segundos: exige un auth_time no más viejo. de la política del servidor, nunca de LoginStart ni de nada que
+     *  guarde o mande el cliente. */
     maxAge?: number;
   }): Promise<OidcClaims>;
   endSessionUrl(opts: {
@@ -110,13 +112,7 @@ export function createOidcClient(cfg: OidcConfig): OidcClient {
       // prompt=login / max_age para re-autenticación forzada (step-up)
       if (opts.prompt) params.set('prompt', opts.prompt);
       if (opts.maxAge !== undefined) params.set('max_age', String(opts.maxAge));
-      return {
-        url: `${d.authorization_endpoint}?${params.toString()}`,
-        state,
-        codeVerifier,
-        nonce,
-        ...(opts.maxAge !== undefined ? { maxAge: opts.maxAge } : {}),
-      };
+      return { url: `${d.authorization_endpoint}?${params.toString()}`, state, codeVerifier, nonce };
     },
 
     async completeLogin({ code, state, expectedState, codeVerifier, nonce, maxAge }) {
