@@ -8,7 +8,11 @@ import { z } from 'zod';
 import { AGENT_RUN_EVENT_KIND } from '@platform/runner-protocol';
 import {
   MESSAGE_KIND,
+  QUESTION_OPTION_ID_MAX_CHARS,
+  QUESTION_OPTION_LABEL_MAX_CHARS,
+  QUESTION_OPTIONS_MAX,
   QUESTION_STATUS,
+  QUESTION_TEXT_MAX_CHARS,
   RESULT_ACTION,
   RH_CLOSE_REASON,
   RUN_FEED_PAGE_MAX,
@@ -266,6 +270,54 @@ test('preguntas: un turno que acaba en failed o canceled cierra sus pendientes, 
   assert.deepEqual(await asked('ping', { status: 'done' }), [RUN_STATUS.waiting, QUESTION_STATUS.pending], 'done con pregunta: espera, como siempre');
   // el último: el re-encolado sería lo siguiente que reclama la máquina.
   assert.deepEqual(await asked('ping', { status: 'failed', error: 'reintenta' }), [RUN_STATUS.queued, QUESTION_STATUS.canceled]);
+});
+
+test('ask_user: texto, etiquetas e ids sin control ni formato; fuera la opción que se queda vacía, y choice sin bastantes no se pregunta', async () => {
+  const h = harness();
+  const a = await machine(h, h.userA);
+  const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  const token = runToken(await claim(h, a));
+  const ask = (args: object) => h.rpc(token, 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: args });
+  // el error de la tool, o null si preguntó.
+  const rejected = async (args: object) => {
+    const r = await ask(args);
+    return r.body?.result?.isError ? (r.body.result.content[0]?.text ?? '') : null;
+  };
+  const stored = async (args: object) => {
+    const q = h.host.questions.get(h.userA, text(await ask(args)).questionId as number);
+    assert.ok(q, 'preguntó');
+    return { text: q.text, options: q.optionsJson && JSON.parse(q.optionsJson) };
+  };
+  const BIDI = '\u202E\u2066\u2067\u2068\u2069\u200E\u200F';
+
+  assert.deepEqual(await stored({ kind: 'yes_no', text: `  ¿${BIDI}sigo\u200B?\u0007\r\n\tvale\uFEFF\u0000  ` }), { text: '¿sigo?\n\tvale', options: null });
+  assert.match(String(await rejected({ kind: 'text', text: `${BIDI}\u200B\u0007` })), /text/, 'se queda sin texto');
+  const options = [
+    { id: 'a\u200B', label: `Una${BIDI}` },
+    { id: '\u202Eb', label: 'Otra\n' },
+    { id: '\u200B', label: 'sin id' },
+    { id: 'd', label: '\u2067\u2069 ' },
+  ];
+  assert.deepEqual((await stored({ kind: 'choice', text: '¿cuál?', options })).options, [
+    { id: 'a', label: 'Una' },
+    { id: 'b', label: 'Otra' },
+  ]);
+  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: options.slice(1) })), /options/, 'le queda una');
+  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: options.slice(2) })), /options/, 'no le queda ninguna');
+  const twins = [
+    { id: 'a', label: 'A' },
+    { id: 'a\u2060', label: 'B' },
+  ];
+  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: twins })), /repetidos/);
+  // los topes, sobre lo que queda.
+  const ZW = '\u200B'.repeat(20);
+  const long = 'x'.repeat(QUESTION_OPTION_LABEL_MAX_CHARS);
+  assert.equal(await rejected({ kind: 'choice', text: `${'¿'.repeat(QUESTION_TEXT_MAX_CHARS)}${ZW}`, options: [{ id: 'a', label: `${long}${ZW}` }, { id: `${'b'.repeat(QUESTION_OPTION_ID_MAX_CHARS)}${ZW}`, label: 'B' }] }), null);
+  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: [{ id: 'a', label: `${long}x` }, { id: 'b', label: 'B' }] })), /label/);
+  assert.match(String(await rejected({ kind: 'text', text: '¿'.repeat(QUESTION_TEXT_MAX_CHARS + 1) })), /text/);
+  assert.match(String(await rejected({ kind: 'choice', text: '¿cuál?', options: Array.from({ length: QUESTION_OPTIONS_MAX + 1 }, (_, i) => ({ id: `${i}`, label: `${i}` })) })), /options/);
+  assert.match(String(await rejected({ kind: 'yes_no', text: '¿sí?', options: twins.slice(0, 1) })), /options/);
+  assert.equal(h.host.questions.list(h.userA, { runId: run.id }).length, 3);
 });
 
 test('principal: solo un token per-run vigente de un run vivo; uno de cliente (sin run) o revocado no entra', async () => {

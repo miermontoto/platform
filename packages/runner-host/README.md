@@ -64,6 +64,9 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
   esperaba (waiting) solo esa, se cancela con `RH_CLOSE_REASON.questionClosed`, como al caducar. un turno que acaba en
   failed (el informe, `onResult` fail, el timeout o lost, también si `onRunFailed` lo re-encola) o canceled cierra
   solo sus preguntas pendientes: ya no se quedan esperando hasta caducar.
+- `ask_user` guarda el texto, las etiquetas y los ids sin caracteres de control ni de formato (Cc, Cf: U+202E, U+200B,
+  U+2066-2069…; el texto conserva saltos de línea y tabuladores), con los topes medidos sobre lo que queda. una opción
+  que se queda sin id o sin etiqueta no se guarda, y un choice con menos de dos es un error para el agente.
 
 ## conformidad
 

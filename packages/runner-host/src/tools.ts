@@ -6,6 +6,8 @@
 // - solo con el principal de un token per-run (principal() ya exige su segmento en curso); qué tools ve cada run lo
 //   decide el allow de la app, como con las suyas.
 // - sin form (sus columnas existen, su validación no es lite) y sin `wait: false`: una pregunta cierra el turno.
+// - el texto, las etiquetas y los ids salen sin caracteres de control ni de formato: la pregunta la escribe el agente
+//   (con lo que leyó) y la lee una persona.
 
 import { z } from 'zod/v3';
 import { defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
@@ -25,17 +27,27 @@ const LITE_KINDS = [QUESTION_KIND.yesNo, QUESTION_KIND.choice, QUESTION_KIND.tex
 // lo que el agente hace tras preguntar.
 const END_TURN = 'end your turn now without a final answer: you will be resumed in a new turn with the reply';
 
+// control (Cc) y formato (Cf: dirección como U+202E y U+2066-2069, anchura cero como U+200B) esconden o dan la vuelta a
+// lo que lee la persona: fuera antes de recortar y de medir. el texto de la pregunta conserva saltos y tabuladores.
+const CONTROL_RE = /[\p{Cc}\p{Cf}]/gu;
+const TEXT_CONTROL_RE = /(?![\t\n])[\p{Cc}\p{Cf}]/gu;
+const stripped = (re: RegExp, schema: z.ZodString) => z.preprocess((v) => (typeof v === 'string' ? v.replace(re, '') : v), schema);
+
 const askInput = z
   .object({
     kind: z.enum(LITE_KINDS),
-    text: z.string().trim().min(1).max(QUESTION_TEXT_MAX_CHARS),
+    text: stripped(TEXT_CONTROL_RE, z.string().trim().min(1).max(QUESTION_TEXT_MAX_CHARS)),
+    // una opción que se queda sin id o sin etiqueta no se enseña: fuera; choice necesita las que queden.
     options: z
-      .array(z.object({ id: z.string().trim().min(1).max(QUESTION_OPTION_ID_MAX_CHARS), label: z.string().trim().min(1).max(QUESTION_OPTION_LABEL_MAX_CHARS) }))
-      .min(MIN_CHOICE_OPTIONS)
+      .array(z.object({ id: stripped(CONTROL_RE, z.string().trim().max(QUESTION_OPTION_ID_MAX_CHARS)), label: stripped(CONTROL_RE, z.string().trim().max(QUESTION_OPTION_LABEL_MAX_CHARS)) }))
       .max(QUESTION_OPTIONS_MAX)
+      .transform((options) => options.filter((o) => o.id && o.label))
       .optional(),
   })
-  .refine((q) => (q.kind === QUESTION_KIND.choice) === (q.options !== undefined), { message: 'options va solo con kind=choice, y choice las exige', path: ['options'] })
+  .refine((q) => (q.kind === QUESTION_KIND.choice ? (q.options?.length ?? 0) >= MIN_CHOICE_OPTIONS : q.options === undefined), {
+    message: `options va solo con kind=choice, y choice exige ${MIN_CHOICE_OPTIONS} o más con id y label`,
+    path: ['options'],
+  })
   .refine((q) => !q.options || new Set(q.options.map((o) => o.id)).size === q.options.length, { message: 'ids de options repetidos', path: ['options'] });
 type AskInput = z.infer<typeof askInput>;
 
