@@ -433,7 +433,11 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         const run = runOf(userId, runId);
         const closed: readonly string[] = [RUN_STATUS.waiting, RUN_STATUS.done, RUN_STATUS.failed];
         if (!run || !closed.includes(run.status)) return null;
-        const question = input.questionId === undefined ? null : questions.find((q) => q.id === input.questionId && q.runId === run.id && q.status === QUESTION_STATUS.pending);
+        // pendiente y sin caducar, aunque el barrido aún no la marcara (como answerQuestion)
+        const question =
+          input.questionId === undefined
+            ? null
+            : questions.find((q) => q.id === input.questionId && q.runId === run.id && q.status === QUESTION_STATUS.pending && q.expiresAt.getTime() > clock());
         if (question === undefined || (input.optionId !== undefined && !isQuestionOption(question, input.optionId))) return null;
         if (question) {
           Object.assign(question, { status: QUESTION_STATUS.answered, answerText: input.text, answerOptionId: input.optionId ?? null, answeredAt: now() });

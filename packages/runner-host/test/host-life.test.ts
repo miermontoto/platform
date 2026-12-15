@@ -187,6 +187,30 @@ test('preguntas: ask_user deja el run waiting, reply lo re-encola y el siguiente
   assert.deepEqual(replies.map((m) => [m.kind, m.questionId]), [[MESSAGE_KIND.reply, asked.questionId]]);
 });
 
+test('preguntas: una pregunta caducada no se contesta aunque el barrido aún no pasara; justo antes, sí', async () => {
+  const h = harness();
+  const a = await machine(h, h.userA);
+  async function waiting() {
+    const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+    const got = await claim(h, a);
+    const questionId = text(await h.rpc(runToken(got), 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: { kind: 'yes_no', text: '¿sigo?' } })).questionId as number;
+    await h.v0(`/runs/${run.publicId}/result`, a.bearer, { segment: got.run!.segment, status: 'done' });
+    assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.waiting);
+    return { run, questionId, expiresAt: h.host.questions.get(h.userA, questionId)!.expiresAt.getTime() };
+  }
+  const late = await waiting();
+  h.clock.t = late.expiresAt;
+  assert.equal(h.host.runs.reply(h.userA, late.run.id, { text: 'sí', questionId: late.questionId }), null, 'caducada justo ahora');
+  assert.deepEqual([h.host.runs.get(h.userA, late.run.id)?.status, h.host.questions.get(h.userA, late.questionId)?.status], [RUN_STATUS.waiting, QUESTION_STATUS.pending], 'nada cambia hasta el barrido');
+  assert.equal(h.host.sweep().questionsExpired, 1);
+  assert.equal(h.host.runs.get(h.userA, late.run.id)?.status, RUN_STATUS.canceled);
+
+  const onTime = await waiting();
+  h.clock.t = onTime.expiresAt - 1;
+  assert.equal(h.host.runs.reply(h.userA, onTime.run.id, { text: 'sí', questionId: onTime.questionId })?.status, RUN_STATUS.queued);
+  assert.equal(h.host.questions.get(h.userA, onTime.questionId)?.status, QUESTION_STATUS.answered);
+});
+
 test('preguntas: reply con optionId guarda answer_option_id si es una de las opciones de la pregunta; el texto sigue valiendo', async () => {
   const h = harness();
   const a = await machine(h, h.userA);

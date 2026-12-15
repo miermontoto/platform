@@ -541,7 +541,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
       if (input.optionId !== undefined && !isQuestionOption(asked, input.optionId)) return null;
       const at = now();
       return store.tx(() => {
-        const question = asked && store.answerQuestion(asked.id, { answerText: input.text, answerOptionId: input.optionId ?? null, answeredAt: at });
+        const question = asked && store.answerQuestion(asked.id, at, { answerText: input.text, answerOptionId: input.optionId ?? null });
         if (asked && !question) return null;
         const queued = store.patchRun(run.id, { status: RUN_STATUS.queued, inputText: input.text, queuedAt: at, endedAt: null, error: null, updatedAt: at }, inArray(tRuns.status, [...replyable]));
         if (!queued) return null;

@@ -276,13 +276,14 @@ export class RunnerHostStore<K extends string, X extends HostExt> {
       .all();
   }
 
-  answerQuestion(id: number, patch: Partial<Tables['questions']['$inferInsert']>): QuestionRow | null {
+  /** contesta la pregunta `id` en `at` si sigue pendiente y sin caducar (aunque el barrido aún no la marcara). */
+  answerQuestion(id: number, at: Date, patch: Partial<Tables['questions']['$inferInsert']>): QuestionRow | null {
     const { questions } = this.t;
     return (
       this.db
         .update(questions)
-        .set({ status: QUESTION_STATUS.answered, ...patch })
-        .where(and(eq(questions.id, id), eq(questions.status, QUESTION_STATUS.pending)))
+        .set({ status: QUESTION_STATUS.answered, answeredAt: at, ...patch })
+        .where(and(eq(questions.id, id), eq(questions.status, QUESTION_STATUS.pending), gt(questions.expiresAt, at)))
         .returning()
         .get() ?? null
     );

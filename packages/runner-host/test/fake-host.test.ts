@@ -388,6 +388,33 @@ test('lost como createRunnerHost: el barrido lo marca sin latido, sigue pregunta
   assert.deepEqual(statuses, [RUN_STATUS.queued, RUN_STATUS.running, RUN_STATUS.lost, RUN_STATUS.running, RUN_STATUS.lost, RUN_STATUS.failed]);
 });
 
+test('una pregunta caducada no se contesta aunque el barrido aún no pasara, como createRunnerHost; justo antes, sí', async () => {
+  let t = 0;
+  const host = app({ now: () => t });
+  const call = kitCall(host);
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  async function waiting() {
+    const run = host.runs.create({ userId: USER, kind: 'ping' });
+    const claimed = (await d.claim()).run!;
+    const questionId = (await call(claimed.mcpServers[0]!.token, RUNNER_HOST_TOOL.ask, { kind: 'yes_no', text: '¿sigo?' })).questionId as number;
+    await d.result(claimed.id, { segment: claimed.segment, status: 'done' });
+    assert.equal(host.runs.get(USER, run.id)?.status, RUN_STATUS.waiting);
+    return { run, questionId, expiresAt: host.questions.get(USER, questionId)!.expiresAt.getTime() };
+  }
+  const late = await waiting();
+  t = late.expiresAt;
+  assert.equal(host.runs.reply(USER, late.run.id, { text: 'sí', questionId: late.questionId }), null, 'caducada justo ahora');
+  assert.deepEqual([host.runs.get(USER, late.run.id)?.status, host.questions.get(USER, late.questionId)?.status], [RUN_STATUS.waiting, 'pending'], 'nada cambia hasta el barrido');
+  assert.equal(host.sweep().questionsExpired, 1);
+  assert.equal(host.runs.get(USER, late.run.id)?.status, RUN_STATUS.canceled);
+
+  const onTime = await waiting();
+  t = onTime.expiresAt - 1;
+  assert.equal(host.runs.reply(USER, onTime.run.id, { text: 'sí', questionId: onTime.questionId })?.status, RUN_STATUS.queued);
+  assert.equal(host.questions.get(USER, onTime.questionId)?.status, 'answered');
+});
+
 test('reply con optionId como createRunnerHost: solo una opción de la pregunta, y queda en answer_option_id', async () => {
   const host = app();
   const call = kitCall(host);
