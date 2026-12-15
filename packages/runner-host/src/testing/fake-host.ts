@@ -83,12 +83,17 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
     opts.notifier?.message(copy(run), copy(row));
   };
   const pending = (runId: number) => questions.filter((q) => q.runId === runId && q.status === QUESTION_STATUS.pending);
-  // un turno que acaba en failed o canceled deja sus preguntas pendientes sin quien lea la respuesta.
-  const dropQuestions = (runId: number) => pending(runId).forEach((q) => (q.status = QUESTION_STATUS.canceled));
+  // un turno que acaba en failed o canceled deja sus preguntas pendientes sin quien lea la respuesta: se cierran, cada
+  // una con su events.question, como en createRunnerHost.
+  const dropQuestions = (run: Run<K, X>) =>
+    pending(run.id).forEach((q) => {
+      q.status = QUESTION_STATUS.canceled;
+      opts.events?.question(copy(run), copy(q));
+    });
   const cancel = (run: Run<K, X>, error: string | null) => {
     Object.assign(run, { status: RUN_STATUS.canceled, endedAt: now(), inputText: null, error });
     revoke(run.id);
-    dropQuestions(run.id);
+    dropQuestions(run);
     touch(run);
   };
   // el run waiting que ya no espera ninguna respuesta se cancela, como en createRunnerHost.
@@ -102,7 +107,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
   // failed con sus preguntas cerradas; la app puede re-encolarlo (onRunFailed) con la nota de su blocker.
   const failRun = (run: Run<K, X>, error: string | null) => {
     Object.assign(run, { status: RUN_STATUS.failed, error, endedAt: now() });
-    dropQuestions(run.id);
+    dropQuestions(run);
     const retried = opts.hooks?.onRunFailed?.(copy(run));
     if (!retried) return;
     requeue(run, run.inputText);
@@ -288,7 +293,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
           if (decision.action === RESULT_ACTION.requeue) requeue(run, decision.input);
           else if (decision.action === RESULT_ACTION.fail) {
             Object.assign(run, { status: RUN_STATUS.failed, error: decision.error, endedAt: now() });
-            dropQuestions(run.id);
+            dropQuestions(run);
           } else {
             const waiting = pending(run.id).length > 0;
             Object.assign(run, { status: waiting ? RUN_STATUS.waiting : RUN_STATUS.done, result: body.result ?? null, inputText: null, endedAt: waiting ? null : now() });
@@ -297,7 +302,7 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         } else if (body.status === V0_RESULT_STATUS.failed) failRun(run, body.error ?? null);
         else {
           Object.assign(run, { status: RUN_STATUS.canceled, inputText: null, endedAt: now() });
-          dropQuestions(run.id);
+          dropQuestions(run);
         }
         answering.delete(run.id);
         touch(run);

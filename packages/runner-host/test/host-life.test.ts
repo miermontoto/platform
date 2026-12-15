@@ -244,32 +244,39 @@ test('preguntas: questions.close cierra una pendiente; el run waiting que solo e
   assert.deepEqual(seen, [`${first} pending`, `${live.id} pending`, `${live.id} canceled`, `${second.id} pending`, `${first} canceled`, `${second.id} canceled`], 'avisa de cada cierre');
 });
 
-test('preguntas: un turno que acaba en failed o canceled cierra sus pendientes, también si onRunFailed lo re-encola', async () => {
+test('preguntas: un turno que acaba en failed o canceled cierra sus pendientes, cada una con su evento, también si onRunFailed lo re-encola', async () => {
+  const seen: string[] = [];
   const h = harness({
+    events: { run: () => {}, feed: () => {}, question: (r, q) => seen.push(`${q.id} ${q.status} ${r.status}`), machine: () => {} },
     hooks: {
       onResult: (run) => (run.kind === 'meal' ? { action: RESULT_ACTION.fail, error: 'sin artefacto' } : { action: RESULT_ACTION.accept }),
       onRunFailed: (run) => (run.error === 'reintenta' ? { run, note: 'otra vez' } : null),
     },
   });
   const a = await machine(h, h.userA);
-  async function asked(kind: Kind, report: object | null) {
+  // el estado del run y de su pregunta, y los eventos de la pregunta (estado de la pregunta y del run del evento).
+  async function asked(kind: Kind, report: object | 'cancel' | null) {
     const run = h.host.runs.create({ userId: h.userA, kind });
     const got = await claim(h, a);
     const questionId = text(await h.rpc(runToken(got), 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: { kind: 'yes_no', text: '¿sigo?' } })).questionId as number;
-    if (report) await h.v0(`/runs/${run.publicId}/result`, a.bearer, { segment: got.run!.segment, ...report });
+    if (report === 'cancel') h.host.runs.cancel(h.userA, run.id);
+    else if (report) await h.v0(`/runs/${run.publicId}/result`, a.bearer, { segment: got.run!.segment, ...report });
     else {
       h.clock.t += SEGMENT_TIMEOUT_MS + RUN_SEGMENT_GRACE_MS + 1;
       assert.equal(h.host.sweep().timedOut, 1);
     }
-    return [h.host.runs.get(h.userA, run.id)?.status, h.host.questions.get(h.userA, questionId)?.status];
+    const events = seen.filter((e) => e.startsWith(`${questionId} `)).map((e) => e.slice(`${questionId} `.length));
+    return [h.host.runs.get(h.userA, run.id)?.status, h.host.questions.get(h.userA, questionId)?.status, events];
   }
-  assert.deepEqual(await asked('ping', { status: 'failed', error: 'roto' }), [RUN_STATUS.failed, QUESTION_STATUS.canceled]);
-  assert.deepEqual(await asked('meal', { status: 'done' }), [RUN_STATUS.failed, QUESTION_STATUS.canceled], 'onResult fail');
-  assert.deepEqual(await asked('ping', { status: 'canceled' }), [RUN_STATUS.canceled, QUESTION_STATUS.canceled]);
-  assert.deepEqual(await asked('ping', null), [RUN_STATUS.failed, QUESTION_STATUS.canceled], 'pasado de tiempo');
-  assert.deepEqual(await asked('ping', { status: 'done' }), [RUN_STATUS.waiting, QUESTION_STATUS.pending], 'done con pregunta: espera, como siempre');
+  const closedOn = (status: string) => ['pending running', `canceled ${status}`];
+  assert.deepEqual(await asked('ping', { status: 'failed', error: 'roto' }), [RUN_STATUS.failed, QUESTION_STATUS.canceled, closedOn(RUN_STATUS.failed)]);
+  assert.deepEqual(await asked('meal', { status: 'done' }), [RUN_STATUS.failed, QUESTION_STATUS.canceled, closedOn(RUN_STATUS.failed)], 'onResult fail');
+  assert.deepEqual(await asked('ping', { status: 'canceled' }), [RUN_STATUS.canceled, QUESTION_STATUS.canceled, closedOn(RUN_STATUS.canceled)]);
+  assert.deepEqual(await asked('ping', 'cancel'), [RUN_STATUS.canceled, QUESTION_STATUS.canceled, closedOn(RUN_STATUS.canceled)], 'lo cancela la app');
+  assert.deepEqual(await asked('ping', null), [RUN_STATUS.failed, QUESTION_STATUS.canceled, closedOn(RUN_STATUS.failed)], 'pasado de tiempo');
+  assert.deepEqual(await asked('ping', { status: 'done' }), [RUN_STATUS.waiting, QUESTION_STATUS.pending, ['pending running']], 'done con pregunta: espera, como siempre');
   // el último: el re-encolado sería lo siguiente que reclama la máquina.
-  assert.deepEqual(await asked('ping', { status: 'failed', error: 'reintenta' }), [RUN_STATUS.queued, QUESTION_STATUS.canceled]);
+  assert.deepEqual(await asked('ping', { status: 'failed', error: 'reintenta' }), [RUN_STATUS.queued, QUESTION_STATUS.canceled, closedOn(RUN_STATUS.failed)]);
 });
 
 test('ask_user: texto y etiquetas sin lo que esconde o da la vuelta a lo que se ve; ids ascii; etiquetas en blanco o repetidas, error', async () => {

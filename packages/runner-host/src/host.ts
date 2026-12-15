@@ -136,8 +136,10 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
   }
 
   // --- vida de un run ---
-  // un turno que acaba en failed o canceled deja sus preguntas pendientes sin quien lea la respuesta.
-  const dropQuestions = (run: Run<K, X>) => store.closeQuestions(QUESTION_STATUS.canceled, { runId: run.id });
+  // un turno que acaba en failed o canceled deja sus preguntas pendientes sin quien lea la respuesta: se cierran, cada
+  // una con su events.question (como al cerrarla la app o al caducar).
+  const dropQuestions = (run: Run<K, X>) =>
+    store.closeQuestions(QUESTION_STATUS.canceled, { runId: run.id }).forEach((q) => bestEffort('events.question', () => opts.events?.question(run, q)));
   // el run waiting que ya no espera ninguna respuesta se cancela (si no, esperaría para siempre).
   const settleWaiting = (run: Run<K, X>, why: string) => {
     if (run.status === RUN_STATUS.waiting && store.pendingQuestions(run.id).length === 0) cancelRun(run, why);
@@ -148,7 +150,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     const closed = store.patchRun(run.id, { status: RUN_STATUS.canceled, endedAt: at, inputText: null, error, updatedAt: at }, inArray(tRuns.status, [...RUN_ACTIVE_STATUSES]));
     if (!closed) return null;
     opts.tokens.revokeRun(run.id);
-    dropQuestions(run);
+    dropQuestions(closed);
     forget(run.id);
     emitRun(closed);
     return closed;

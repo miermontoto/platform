@@ -64,7 +64,8 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
 - `questions.close(userId, questionId)`: cierra (canceled) una pregunta pendiente, con su `events.question`; si su run
   esperaba (waiting) solo esa, se cancela con `RH_CLOSE_REASON.questionClosed`, como al caducar. un turno que acaba en
   failed (el informe, `onResult` fail, el timeout o lost, también si `onRunFailed` lo re-encola) o canceled cierra
-  solo sus preguntas pendientes: ya no se quedan esperando hasta caducar.
+  solo sus preguntas pendientes, cada una con su `events.question` (con el run ya failed o canceled): ya no se quedan
+  esperando hasta caducar.
 - `ask_user` guarda el texto y las etiquetas sin Cc, Cf (U+202E, U+200B, U+2066-2069…), Zl, Zp, Co, Cs ni
   ignorables (U+FE0F, U+E0000…), con los topes medidos sobre lo que queda; el texto conserva `\t` y `\n`, y U+2028 y
   U+2029 le son `\n`. son errores para el agente: un id fuera de `QUESTION_OPTION_ID_RE` (`[A-Za-z0-9_-]{1,40}`),

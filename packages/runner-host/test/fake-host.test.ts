@@ -413,7 +413,7 @@ test('cerrar preguntas como createRunnerHost: questions.close, el turno failed o
   const host = app({
     now: () => t,
     hooks: { onResult: (run) => (run.kind === 'meal' ? { action: RESULT_ACTION.fail, error: 'sin artefacto' } : { action: RESULT_ACTION.accept }) },
-    events: { run: () => {}, feed: () => {}, question: (_r, q) => seen.push(`${q.id} ${q.status}`), machine: () => {} },
+    events: { run: () => {}, feed: () => {}, question: (r, q) => seen.push(`${q.id} ${q.status} ${r.status}`), machine: () => {} },
   });
   const call = kitCall(host);
   const d = host.pair(USER, FULL);
@@ -423,23 +423,26 @@ test('cerrar preguntas como createRunnerHost: questions.close, el turno failed o
     const claimed = (await d.claim()).run!;
     const questionId = (await call(claimed.mcpServers[0]!.token, RUNNER_HOST_TOOL.ask, { kind: 'yes_no', text: '¿sigo?' })).questionId as number;
     await d.result(claimed.id, { segment: claimed.segment, ...report });
-    return { run, questionId, statuses: () => [host.runs.get(USER, run.id)?.status, host.questions.get(USER, questionId)?.status] };
+    const events = () => seen.filter((e) => e.startsWith(`${questionId} `)).map((e) => e.slice(`${questionId} `.length));
+    return { run, questionId, statuses: () => [host.runs.get(USER, run.id)?.status, host.questions.get(USER, questionId)?.status, events()] };
   }
-  assert.deepEqual((await asked('ping', { status: 'failed' })).statuses(), [RUN_STATUS.failed, 'canceled']);
-  assert.deepEqual((await asked('meal', { status: 'done' })).statuses(), [RUN_STATUS.failed, 'canceled'], 'onResult fail');
-  assert.deepEqual((await asked('ping', { status: 'canceled' })).statuses(), [RUN_STATUS.canceled, 'canceled']);
+  // cada pregunta que cierra el turno, con su evento (como el cierre de la app o la caducidad).
+  const closedOn = (status: string) => ['pending running', `canceled ${status}`];
+  assert.deepEqual((await asked('ping', { status: 'failed' })).statuses(), [RUN_STATUS.failed, 'canceled', closedOn(RUN_STATUS.failed)]);
+  assert.deepEqual((await asked('meal', { status: 'done' })).statuses(), [RUN_STATUS.failed, 'canceled', closedOn(RUN_STATUS.failed)], 'onResult fail');
+  assert.deepEqual((await asked('ping', { status: 'canceled' })).statuses(), [RUN_STATUS.canceled, 'canceled', closedOn(RUN_STATUS.canceled)]);
 
   const waiting = await asked('ping', { status: 'done' });
-  assert.deepEqual(waiting.statuses(), [RUN_STATUS.waiting, 'pending']);
+  assert.deepEqual(waiting.statuses(), [RUN_STATUS.waiting, 'pending', ['pending running']]);
   assert.equal(host.questions.close(OTHER, waiting.questionId), null);
   assert.equal(host.questions.close(USER, waiting.questionId)?.status, 'canceled');
   assert.equal(host.questions.close(USER, waiting.questionId), null, 'ya cerrada');
   assert.deepEqual([host.runs.get(USER, waiting.run.id)?.status, host.runs.get(USER, waiting.run.id)?.error], [RUN_STATUS.canceled, RH_CLOSE_REASON.questionClosed]);
-  assert.equal(seen.at(-1), `${waiting.questionId} canceled`);
+  assert.equal(seen.at(-1), `${waiting.questionId} canceled waiting`);
 
   const expiring = await asked('ping', { status: 'done' });
   t += QUESTION_TTL_MS + 1;
   assert.equal(host.sweep().questionsExpired, 1);
   assert.deepEqual([host.runs.get(USER, expiring.run.id)?.status, host.runs.get(USER, expiring.run.id)?.error], [RUN_STATUS.canceled, RH_CLOSE_REASON.questionExpired]);
-  assert.equal(seen.at(-1), `${expiring.questionId} expired`);
+  assert.equal(seen.at(-1), `${expiring.questionId} expired waiting`);
 });
