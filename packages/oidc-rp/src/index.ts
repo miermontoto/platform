@@ -55,7 +55,7 @@ interface Discovery {
 }
 
 export interface OidcClient {
-  /** maxAge (segundos) pide max_age al emisor. */
+  /** maxAge (segundos, entero ≥ 0; si no, lanza) pide max_age al emisor. */
   beginLogin(opts?: { prompt?: string; maxAge?: number }): Promise<LoginStart>;
   completeLogin(params: {
     code: string;
@@ -63,7 +63,7 @@ export interface OidcClient {
     expectedState: string;
     codeVerifier: string;
     nonce: string;
-    /** segundos: exige un auth_time no más viejo. de la política del servidor, nunca de LoginStart ni de nada que
+    /** segundos (entero ≥ 0; si no, lanza): exige un auth_time no más viejo. de la política del servidor, nunca de LoginStart ni de nada que
      *  guarde o mande el cliente. */
     maxAge?: number;
   }): Promise<OidcClaims>;
@@ -75,6 +75,12 @@ export interface OidcClient {
 }
 
 const b64url = (buf: Buffer): string => buf.toString('base64url');
+// un NaN apagaría la comprobación y un '300' haría de la ventana '30060'
+const checkMaxAge = (maxAge: number | undefined): void => {
+  if (maxAge !== undefined && !(Number.isSafeInteger(maxAge) && maxAge >= 0)) {
+    throw new Error('oidc: maxAge no es un entero ≥ 0');
+  }
+};
 
 export function createOidcClient(cfg: OidcConfig): OidcClient {
   const scopes = cfg.scopes ?? 'openid profile email';
@@ -94,6 +100,7 @@ export function createOidcClient(cfg: OidcConfig): OidcClient {
 
   return {
     async beginLogin(opts = {}) {
+      checkMaxAge(opts.maxAge);
       const d = await discover();
       const state = b64url(randomBytes(32));
       const nonce = b64url(randomBytes(32));
@@ -118,6 +125,7 @@ export function createOidcClient(cfg: OidcConfig): OidcClient {
     async completeLogin({ code, state, expectedState, codeVerifier, nonce, maxAge }) {
       // binding de navegador: el state de la url debe igualar el que guardó la app
       if (!state || state !== expectedState) throw new Error('oidc: state no coincide');
+      checkMaxAge(maxAge);
       const d = await discover();
       const auth = Buffer.from(
         `${encodeURIComponent(cfg.clientId)}:${encodeURIComponent(cfg.clientSecret)}`,

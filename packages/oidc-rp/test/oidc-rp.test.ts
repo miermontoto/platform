@@ -110,6 +110,15 @@ test('con max_age: auth_time obligatorio y dentro de max_age con su margen, nunc
   await assert.rejects(login({ auth_time: nowS() + 10 * MINUTE_S }, MAX_AGE), /max_age/);
 });
 
+test('maxAge que no es un entero ≥ 0 (NaN, "300", -1, 1.5, Infinity): beginLogin y completeLogin lanzan', async () => {
+  const tokensBefore = tokenRequests.length;
+  for (const maxAge of [NaN, '300' as unknown as number, -1, 1.5, Infinity]) {
+    await assert.rejects(client.beginLogin({ maxAge }), /maxAge/);
+    await assert.rejects(login({ auth_time: nowS() - 30 * 24 * 60 * MINUTE_S }, maxAge), /maxAge/);
+  }
+  assert.equal(tokenRequests.length, tokensBefore, 'ni llega a canjear el code');
+});
+
 test('lo de siempre sigue: state y nonce que no coinciden', async () => {
   await assert.rejects(client.completeLogin({ code: 'c', state: 'otro', expectedState: STATE, codeVerifier: 'v', nonce: NONCE }), /state/);
   idToken = await sign({ nonce: 'otro' });
