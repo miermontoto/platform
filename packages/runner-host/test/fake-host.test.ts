@@ -363,3 +363,22 @@ test('lost como createRunnerHost: el barrido lo marca sin latido, sigue pregunta
   assert.deepEqual(turns, [`${RUN_STATUS.failed} ${RH_CLOSE_REASON.lost}`]);
   assert.deepEqual(statuses, [RUN_STATUS.queued, RUN_STATUS.running, RUN_STATUS.lost, RUN_STATUS.running, RUN_STATUS.lost, RUN_STATUS.failed]);
 });
+
+test('reply con optionId como createRunnerHost: solo una opción de la pregunta, y queda en answer_option_id', async () => {
+  const host = app();
+  const call = kitCall(host);
+  const run = host.runs.create({ userId: USER, kind: 'weekly' });
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  const first = (await d.claim()).run!;
+  const questionId = (await call(first.mcpServers[0]!.token, RUNNER_HOST_TOOL.ask, { kind: 'choice', text: '¿cuál?', options: ASK_OPTIONS })).questionId as number;
+  await d.result(first.id, { segment: 1, status: 'done' });
+  assert.equal(host.runs.reply(USER, run.id, { text: 'z', questionId, optionId: 'z' }), null);
+  assert.equal(host.runs.reply(USER, run.id, { text: 'a', optionId: 'a' }), null);
+  assert.equal(host.questions.get(USER, questionId)?.status, 'pending');
+  assert.equal(host.runs.reply(USER, run.id, { text: 'Una', questionId, optionId: 'a' })?.status, RUN_STATUS.queued);
+  const answered = host.questions.get(USER, questionId)!;
+  assert.deepEqual([answered.answerOptionId, answered.answerText], ['a', 'Una']);
+  const next = (await d.claim()).run!;
+  assert.equal((await call(next.mcpServers[0]!.token, RUNNER_HOST_TOOL.answer, { questionId })).optionId, 'a');
+});

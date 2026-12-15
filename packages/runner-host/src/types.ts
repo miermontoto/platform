@@ -218,8 +218,10 @@ export interface RunsApi<K extends string = string, X extends HostExt = NoExt> {
   list(userId: number, opts?: { status?: readonly RunStatus[]; kind?: readonly K[]; limit?: number }): Run<K, X>[];
   // el estado del run y una página de su feed, nunca los body; null = no existe o no es del usuario.
   events(userId: number, runId: number, query: RunFeedQuery): RunFeedPage | null;
-  // input de la persona: devuelve el run a la cola (con la pregunta, la contesta); null = no existe o ya cerró.
-  reply(userId: number, runId: number, input: { text: string; questionId?: number }): Run<K, X> | null;
+  // input de la persona: devuelve el run a la cola (con la pregunta, la contesta); null = no existe o ya cerró. optionId
+  // (con questionId) es la opción elegida, una de las de la pregunta (si no, null), y queda en answer_option_id; text
+  // es lo que lee el agente.
+  reply(userId: number, runId: number, input: { text: string; questionId?: number; optionId?: string }): Run<K, X> | null;
   // cancela un run vivo (el lease del daemon responde cancel); null = no existe o ya cerró.
   cancel(userId: number, runId: number): Run<K, X> | null;
 }

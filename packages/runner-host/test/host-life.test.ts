@@ -182,6 +182,38 @@ test('preguntas: ask_user deja el run waiting, reply lo re-encola y el siguiente
   assert.deepEqual(replies.map((m) => [m.kind, m.questionId]), [[MESSAGE_KIND.reply, asked.questionId]]);
 });
 
+test('preguntas: reply con optionId guarda answer_option_id si es una de las opciones de la pregunta; el texto sigue valiendo', async () => {
+  const h = harness();
+  const a = await machine(h, h.userA);
+  const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  const token = runToken(await claim(h, a));
+  const options = [
+    { id: 'a', label: 'Una' },
+    { id: 'b', label: 'Otra' },
+  ];
+  const asked = text(await h.rpc(token, 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: { kind: 'choice', text: '¿cuál?', options } }));
+  const yesNo = h.host.questions.ask(h.userA, run.id, { kind: 'yes_no', text: '¿y esto?' })!;
+  await h.v0(`/runs/${run.publicId}/result`, a.bearer, { segment: 1, status: 'done' });
+  const questionId = asked.questionId as number;
+  assert.equal(h.host.runs.reply(h.userA, run.id, { text: 'c', questionId, optionId: 'c' }), null, 'no es una de sus opciones');
+  assert.equal(h.host.runs.reply(h.userA, run.id, { text: 'b', optionId: 'b' }), null, 'sin pregunta no hay opción');
+  assert.equal(h.host.runs.reply(h.userA, run.id, { text: 'sí', questionId: yesNo.id, optionId: 'yes' }), null, 'yes_no no guarda opciones');
+  assert.deepEqual([h.host.runs.get(h.userA, run.id)?.status, h.host.questions.get(h.userA, questionId)?.status], [RUN_STATUS.waiting, QUESTION_STATUS.pending]);
+  assert.equal(h.host.runs.reply(h.userA, run.id, { text: 'Otra', questionId, optionId: 'b' })?.status, RUN_STATUS.queued);
+  const answered = h.host.questions.get(h.userA, questionId)!;
+  assert.deepEqual([answered.status, answered.answerOptionId, answered.answerText], [QUESTION_STATUS.answered, 'b', 'Otra']);
+  const next = await claim(h, a);
+  assert.deepEqual(
+    [text(await h.rpc(runToken(next), 'tools/call', { name: RUNNER_HOST_TOOL.answer, arguments: { questionId } }))].map((r) => [r.answer, r.optionId]),
+    [['Otra', 'b']],
+  );
+  // por texto, como hasta ahora: sin opción guardada.
+  await h.v0(`/runs/${run.publicId}/result`, a.bearer, { segment: 2, status: 'done' });
+  assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.waiting, 'la yes_no sigue pendiente');
+  assert.equal(h.host.runs.reply(h.userA, run.id, { text: 'yes', questionId: yesNo.id })?.status, RUN_STATUS.queued);
+  assert.deepEqual([h.host.questions.get(h.userA, yesNo.id)?.answerText, h.host.questions.get(h.userA, yesNo.id)?.answerOptionId], ['yes', null]);
+});
+
 test('principal: solo un token per-run vigente de un run vivo; uno de cliente (sin run) o revocado no entra', async () => {
   let seen: Principal | null = null;
   const whoami = defineTool<Principal, object>({

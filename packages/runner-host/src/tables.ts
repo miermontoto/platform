@@ -373,6 +373,18 @@ export const feedNext = (events: readonly { seq: number }[], after: number | und
   after !== undefined && events.length === limit ? events[events.length - 1]!.seq : lastSeq;
 export type MachineRow = CoreTables['runners']['$inferSelect'];
 export type QuestionRow = CoreTables['questions']['$inferSelect'];
+
+/** las opciones guardadas de una pregunta (las de choice); [] sin ellas o con un options_json que no se lee. */
+export const questionOptions = (q: Pick<QuestionRow, 'optionsJson'>): { id: string; label: string }[] => {
+  try {
+    const parsed: unknown = JSON.parse(q.optionsJson ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((o): o is { id: string; label: string } => typeof o?.id === 'string' && typeof o?.label === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+/** optionId es una opción de la pregunta `q`. */
+export const isQuestionOption = (q: Pick<QuestionRow, 'optionsJson'> | null, optionId: string): boolean => !!q && questionOptions(q).some((o) => o.id === optionId);
 export type SegmentRow = CoreTables['segments']['$inferSelect'];
 export type EventRow = CoreTables['events']['$inferSelect'];
 export type MessageRow = CoreTables['messages']['$inferSelect'];

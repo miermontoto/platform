@@ -11,6 +11,7 @@ export { claimResponseV0, composeRunV0, eventsBlockV0, featuresNeeded, idleRespo
 export {
   defineRunnerHostTables,
   newRunPublicId,
+  questionOptions,
   RH_CORE_COLUMNS,
   segmentOverdue,
   type EventRow,

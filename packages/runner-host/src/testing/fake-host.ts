@@ -23,7 +23,7 @@ import {
   type MachineState,
   type MessageKind,
 } from '../constants.js';
-import { feedNext, feedPageLimit, newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
+import { feedNext, feedPageLimit, isQuestionOption, newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
 import { runnerHostTools } from '../tools.js';
 import type { HostExt, Machine, NoExt, QuestionsApi, ResultDecision, Run, RunSpec } from '../types.js';
 import type { FakeAnnounce, FakeDaemon, FakeHost, FakeHostOptions } from './types.js';
@@ -409,9 +409,9 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         const closed: readonly string[] = [RUN_STATUS.waiting, RUN_STATUS.done, RUN_STATUS.failed];
         if (!run || !closed.includes(run.status)) return null;
         const question = input.questionId === undefined ? null : questions.find((q) => q.id === input.questionId && q.runId === run.id && q.status === QUESTION_STATUS.pending);
-        if (question === undefined) return null;
+        if (question === undefined || (input.optionId !== undefined && !isQuestionOption(question, input.optionId))) return null;
         if (question) {
-          Object.assign(question, { status: QUESTION_STATUS.answered, answerText: input.text, answeredAt: now() });
+          Object.assign(question, { status: QUESTION_STATUS.answered, answerText: input.text, answerOptionId: input.optionId ?? null, answeredAt: now() });
           answering.set(run.id, question.id);
           opts.events?.question(copy(run), copy(question));
         }

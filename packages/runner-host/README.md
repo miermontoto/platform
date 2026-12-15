@@ -56,6 +56,10 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
   `QuestionsApi`. `RunnerHost.tools` y `FakeHost.tools` son esas sobre las suyas: con el host falso una app prueba sus
   preguntas, y su modo de desarrollo pregunta, sin http. como el de verdad, el `sweep` del falso pasa a lost el run sin
   latido y a failed el lost demasiado tiempo; un run lost pregunta, su token vale y su latido lo reabre.
+- `runs.reply(userId, runId, { text, questionId?, optionId? })`: con `optionId` (y su `questionId`), la opción elegida
+  de una pregunta con opciones (choice) queda en `answer_option_id` y `get_answer` la devuelve en `optionId`; una que
+  no es de la pregunta es null. `text` sigue siendo lo que lee el agente, y responder solo con texto vale como antes.
+  `questionOptions(row)` lee las opciones guardadas.
 
 ## conformidad
 

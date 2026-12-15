@@ -77,7 +77,7 @@ import {
 } from './constants.js';
 import { createV0Router, type V0Caller, type V0Core, type V0Outcome } from './router.js';
 import { RUN_CLOSED_STATUSES, RunnerHostStore } from './store.js';
-import { feedNext, feedPageLimit, newRunPublicId, segmentOverdue } from './tables.js';
+import { feedNext, feedPageLimit, isQuestionOption, newRunPublicId, segmentOverdue } from './tables.js';
 import { runnerHostTools } from './tools.js';
 import type { ClaimBodyV0 } from './wire.js';
 import { V0_HOST_LIMITS } from './wire.js';
@@ -526,9 +526,10 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
       if (!run || !replyable.includes(run.status)) return null;
       const asked = input.questionId === undefined ? null : store.question(userId, input.questionId);
       if (input.questionId !== undefined && (asked?.runId !== run.id || asked.status !== QUESTION_STATUS.pending)) return null;
+      if (input.optionId !== undefined && !isQuestionOption(asked, input.optionId)) return null;
       const at = now();
       return store.tx(() => {
-        const question = asked && store.answerQuestion(asked.id, { answerText: input.text, answeredAt: at });
+        const question = asked && store.answerQuestion(asked.id, { answerText: input.text, answerOptionId: input.optionId ?? null, answeredAt: at });
         if (asked && !question) return null;
         const queued = store.patchRun(run.id, { status: RUN_STATUS.queued, inputText: input.text, queuedAt: at, endedAt: null, error: null, updatedAt: at }, inArray(tRuns.status, [...replyable]));
         if (!queued) return null;
