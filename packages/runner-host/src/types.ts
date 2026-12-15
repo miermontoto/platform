@@ -240,6 +240,9 @@ export interface QuestionsApi {
   ask(userId: number, runId: number, question: QuestionAsk): QuestionRow | null;
   get(userId: number, questionId: number): QuestionRow | null;
   list(userId: number, opts?: { status?: readonly QuestionStatus[]; runId?: number }): QuestionRow[];
+  // cierra (canceled) una pregunta pendiente; el run waiting que solo esperaba esa se cancela, como al caducar
+  // (RH_CLOSE_REASON.questionClosed). null = no existe, no es del usuario o ya no está pendiente.
+  close(userId: number, questionId: number): QuestionRow | null;
 }
 
 export interface MachinesApi<X extends HostExt = NoExt> {

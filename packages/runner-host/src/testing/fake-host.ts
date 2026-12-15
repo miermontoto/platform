@@ -82,21 +82,27 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
     messages.push(row);
     opts.notifier?.message(copy(run), copy(row));
   };
-  const closeQuestions = (runId: number, status: QuestionRow['status']) =>
-    questions.filter((q) => q.runId === runId && q.status === QUESTION_STATUS.pending).forEach((q) => (q.status = status));
+  const pending = (runId: number) => questions.filter((q) => q.runId === runId && q.status === QUESTION_STATUS.pending);
+  // un turno que acaba en failed o canceled deja sus preguntas pendientes sin quien lea la respuesta.
+  const dropQuestions = (runId: number) => pending(runId).forEach((q) => (q.status = QUESTION_STATUS.canceled));
   const cancel = (run: Run<K, X>, error: string | null) => {
     Object.assign(run, { status: RUN_STATUS.canceled, endedAt: now(), inputText: null, error });
     revoke(run.id);
-    closeQuestions(run.id, QUESTION_STATUS.canceled);
+    dropQuestions(run.id);
     touch(run);
+  };
+  // el run waiting que ya no espera ninguna respuesta se cancela, como en createRunnerHost.
+  const settleWaiting = (run: Run<K, X>, why: string) => {
+    if (run.status === RUN_STATUS.waiting && pending(run.id).length === 0) cancel(run, why);
   };
   const requeue = (run: Run<K, X>, input: string | null) => {
     Object.assign(run, { status: RUN_STATUS.queued, inputText: input, queuedAt: now(), endedAt: null, error: null });
     touch(run);
   };
-  // failed; la app puede re-encolarlo (onRunFailed) con la nota de su blocker.
+  // failed con sus preguntas cerradas; la app puede re-encolarlo (onRunFailed) con la nota de su blocker.
   const failRun = (run: Run<K, X>, error: string | null) => {
     Object.assign(run, { status: RUN_STATUS.failed, error, endedAt: now() });
+    dropQuestions(run.id);
     const retried = opts.hooks?.onRunFailed?.(copy(run));
     if (!retried) return;
     requeue(run, run.inputText);
@@ -280,14 +286,19 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         if (body.status === V0_RESULT_STATUS.done) {
           const decision: ResultDecision = (await opts.hooks?.onResult?.(copy(run), body, hosts.get(segKey(run.id, body.segment)))) ?? { action: RESULT_ACTION.accept };
           if (decision.action === RESULT_ACTION.requeue) requeue(run, decision.input);
-          else if (decision.action === RESULT_ACTION.fail) Object.assign(run, { status: RUN_STATUS.failed, error: decision.error, endedAt: now() });
-          else {
-            const waiting = questions.some((q) => q.runId === run.id && q.status === QUESTION_STATUS.pending);
+          else if (decision.action === RESULT_ACTION.fail) {
+            Object.assign(run, { status: RUN_STATUS.failed, error: decision.error, endedAt: now() });
+            dropQuestions(run.id);
+          } else {
+            const waiting = pending(run.id).length > 0;
             Object.assign(run, { status: waiting ? RUN_STATUS.waiting : RUN_STATUS.done, result: body.result ?? null, inputText: null, endedAt: waiting ? null : now() });
             if (body.result) message(run, MESSAGE_KIND.result, body.result);
           }
         } else if (body.status === V0_RESULT_STATUS.failed) failRun(run, body.error ?? null);
-        else Object.assign(run, { status: RUN_STATUS.canceled, inputText: null, endedAt: now() });
+        else {
+          Object.assign(run, { status: RUN_STATUS.canceled, inputText: null, endedAt: now() });
+          dropQuestions(run.id);
+        }
         answering.delete(run.id);
         touch(run);
         opts.hooks?.onTurnClosed?.(copy(run));
@@ -338,6 +349,15 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
       return q ? copy(q) : null;
     },
     list: (userId, o = {}) => questions.filter((q) => q.userId === userId && (!o.status || o.status.includes(q.status)) && (o.runId === undefined || q.runId === o.runId)).map(copy),
+    close(userId, questionId) {
+      const q = questions.find((r) => r.id === questionId && r.userId === userId && r.status === QUESTION_STATUS.pending);
+      if (!q) return null;
+      q.status = QUESTION_STATUS.canceled;
+      const run = runs.find((r) => r.id === q.runId)!;
+      opts.events?.question(copy(run), copy(q));
+      settleWaiting(run, RH_CLOSE_REASON.questionClosed);
+      return copy(q);
+    },
   };
 
   const api: FakeHost<K, X> = {
@@ -491,8 +511,14 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
       gone.forEach((r) => failUnreported(r, RH_CLOSE_REASON.lost));
       const expired = runs.filter((r) => r.status === RUN_STATUS.queued && r.expiresAt !== null && r.expiresAt.getTime() <= nowMs);
       expired.forEach((r) => cancel(r, opts.hooks?.explainUnclaimed?.(copy(r), nowMs) ?? null));
+      // preguntas caducadas; el run que solo esperaba esa respuesta se cancela.
       const stale = questions.filter((q) => q.status === QUESTION_STATUS.pending && q.expiresAt.getTime() <= nowMs);
-      stale.forEach((q) => (q.status = QUESTION_STATUS.expired));
+      stale.forEach((q) => {
+        q.status = QUESTION_STATUS.expired;
+        const run = runs.find((r) => r.id === q.runId)!;
+        opts.events?.question(copy(run), copy(q));
+        settleWaiting(run, RH_CLOSE_REASON.questionExpired);
+      });
       return { lost: silent.length, failed: gone.length, timedOut: late.length, expired: expired.length, questionsExpired: stale.length, purged: 0 };
     },
   };

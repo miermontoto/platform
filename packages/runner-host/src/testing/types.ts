@@ -11,8 +11,8 @@
 //   requires y loguea): así la prueba de la app lo ve.
 // - events de un segmento superado responde accepted 0 (createRunnerHost: 409 segment_superseded o run_closed).
 // - sin retención: sweep() cierra segmentos pasados de tiempo (como el latido), pasa a lost el running sin latido y a
-//   failed el lost demasiado tiempo, y caduca runs en cola y preguntas. un run lost sigue vivo: pregunta, su token vale
-//   y su latido lo reabre.
+//   failed el lost demasiado tiempo, y caduca runs en cola y preguntas (el run waiting que solo esperaba esa se
+//   cancela). un run lost sigue vivo: pregunta, su token vale y su latido lo reabre.
 // - la fila de la máquina nace al vincular (pair), no en su primer claim; un claim reemplaza su anuncio.
 // - onRunFailed que devuelve algo re-encola el run aquí (la app no puede tocar estas filas) con su nota de blocker.
 // - una sola cola por usuario sin accepts (MACHINE_ACCEPTS_ALL) ni afinidad salvo la sesión: viaja si el segmento

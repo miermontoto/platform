@@ -9,6 +9,7 @@ import { AGENT_RUN_EVENT_KIND } from '@platform/runner-protocol';
 import {
   MESSAGE_KIND,
   QUESTION_STATUS,
+  RESULT_ACTION,
   RH_CLOSE_REASON,
   RUN_FEED_PAGE_MAX,
   RUN_HEARTBEAT_TIMEOUT_MS,
@@ -20,7 +21,7 @@ import {
   type RunFeedQuery,
 } from '../src/index.js';
 import { feedPageLimit } from '../src/tables.js';
-import { BASE, claim, harness, machine, policy, rhTables, runToken, SEGMENT_TIMEOUT_MS, segmentPolicy, type Principal } from './host-harness.js';
+import { BASE, claim, harness, machine, policy, rhTables, runToken, SEGMENT_TIMEOUT_MS, segmentPolicy, type Kind, type Principal } from './host-harness.js';
 
 const MINUTE = 60_000;
 const text = (r: { body: { result?: { content: { text: string }[] } } | null }) => JSON.parse(r.body?.result?.content[0]?.text ?? 'null') as Record<string, unknown>;
@@ -212,6 +213,59 @@ test('preguntas: reply con optionId guarda answer_option_id si es una de las opc
   assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.waiting, 'la yes_no sigue pendiente');
   assert.equal(h.host.runs.reply(h.userA, run.id, { text: 'yes', questionId: yesNo.id })?.status, RUN_STATUS.queued);
   assert.deepEqual([h.host.questions.get(h.userA, yesNo.id)?.answerText, h.host.questions.get(h.userA, yesNo.id)?.answerOptionId], ['yes', null]);
+});
+
+test('preguntas: questions.close cierra una pendiente; el run waiting que solo esperaba esa se cancela', async () => {
+  const seen: string[] = [];
+  const h = harness({ events: { run: () => {}, feed: () => {}, question: (_r, q) => seen.push(`${q.id} ${q.status}`), machine: () => {} } });
+  const a = await machine(h, h.userA);
+  const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  const token = runToken(await claim(h, a));
+  const first = text(await h.rpc(token, 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: { kind: 'yes_no', text: '¿lo apunto?' } })).questionId as number;
+  const live = h.host.questions.ask(h.userA, run.id, { kind: 'text', text: '¿y la cena?' })!;
+  assert.equal(h.host.questions.close(h.userA, live.id)?.status, QUESTION_STATUS.canceled);
+  assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.running, 'con el segmento en marcha, el run sigue');
+  const second = h.host.questions.ask(h.userA, run.id, { kind: 'text', text: '¿y el postre?' })!;
+  await h.v0(`/runs/${run.publicId}/result`, a.bearer, { segment: 1, status: 'done' });
+  assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.waiting);
+  assert.equal(h.host.questions.close(h.userB, first), null, 'de otro usuario');
+  assert.equal(h.host.questions.close(h.userA, first + 1000), null);
+  assert.equal(h.host.questions.close(h.userA, live.id), null, 'ya cerrada');
+  assert.equal(h.host.questions.close(h.userA, first)?.status, QUESTION_STATUS.canceled);
+  assert.equal(h.host.runs.get(h.userA, run.id)?.status, RUN_STATUS.waiting, 'aún espera la otra');
+  assert.equal(h.host.questions.close(h.userA, second.id)?.status, QUESTION_STATUS.canceled);
+  const closed = h.host.runs.get(h.userA, run.id)!;
+  assert.deepEqual([closed.status, closed.error], [RUN_STATUS.canceled, RH_CLOSE_REASON.questionClosed]);
+  assert.equal(h.host.runs.reply(h.userA, run.id, { text: 'sí', questionId: first }), null);
+  assert.deepEqual(seen, [`${first} pending`, `${live.id} pending`, `${live.id} canceled`, `${second.id} pending`, `${first} canceled`, `${second.id} canceled`], 'avisa de cada cierre');
+});
+
+test('preguntas: un turno que acaba en failed o canceled cierra sus pendientes, también si onRunFailed lo re-encola', async () => {
+  const h = harness({
+    hooks: {
+      onResult: (run) => (run.kind === 'meal' ? { action: RESULT_ACTION.fail, error: 'sin artefacto' } : { action: RESULT_ACTION.accept }),
+      onRunFailed: (run) => (run.error === 'reintenta' ? { run, note: 'otra vez' } : null),
+    },
+  });
+  const a = await machine(h, h.userA);
+  async function asked(kind: Kind, report: object | null) {
+    const run = h.host.runs.create({ userId: h.userA, kind });
+    const got = await claim(h, a);
+    const questionId = text(await h.rpc(runToken(got), 'tools/call', { name: RUNNER_HOST_TOOL.ask, arguments: { kind: 'yes_no', text: '¿sigo?' } })).questionId as number;
+    if (report) await h.v0(`/runs/${run.publicId}/result`, a.bearer, { segment: got.run!.segment, ...report });
+    else {
+      h.clock.t += SEGMENT_TIMEOUT_MS + RUN_SEGMENT_GRACE_MS + 1;
+      assert.equal(h.host.sweep().timedOut, 1);
+    }
+    return [h.host.runs.get(h.userA, run.id)?.status, h.host.questions.get(h.userA, questionId)?.status];
+  }
+  assert.deepEqual(await asked('ping', { status: 'failed', error: 'roto' }), [RUN_STATUS.failed, QUESTION_STATUS.canceled]);
+  assert.deepEqual(await asked('meal', { status: 'done' }), [RUN_STATUS.failed, QUESTION_STATUS.canceled], 'onResult fail');
+  assert.deepEqual(await asked('ping', { status: 'canceled' }), [RUN_STATUS.canceled, QUESTION_STATUS.canceled]);
+  assert.deepEqual(await asked('ping', null), [RUN_STATUS.failed, QUESTION_STATUS.canceled], 'pasado de tiempo');
+  assert.deepEqual(await asked('ping', { status: 'done' }), [RUN_STATUS.waiting, QUESTION_STATUS.pending], 'done con pregunta: espera, como siempre');
+  // el último: el re-encolado sería lo siguiente que reclama la máquina.
+  assert.deepEqual(await asked('ping', { status: 'failed', error: 'reintenta' }), [RUN_STATUS.queued, QUESTION_STATUS.canceled]);
 });
 
 test('principal: solo un token per-run vigente de un run vivo; uno de cliente (sin run) o revocado no entra', async () => {

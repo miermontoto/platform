@@ -264,10 +264,10 @@ export class RunnerHostStore<K extends string, X extends HostExt> {
     return this.db.insert(this.t.questions).values(values).returning().get();
   }
 
-  /** cambia las preguntas pendientes de `runId` (o las caducadas a `before`, de todos) al estado `status`. */
-  closeQuestions(status: QuestionStatus, where: { runId: number } | { before: Date }, patch: Partial<Tables['questions']['$inferInsert']> = {}): QuestionRow[] {
+  /** cambia las preguntas pendientes de `runId`, la `id` o las caducadas a `before` (de todos) al estado `status`. */
+  closeQuestions(status: QuestionStatus, where: { runId: number } | { id: number } | { before: Date }, patch: Partial<Tables['questions']['$inferInsert']> = {}): QuestionRow[] {
     const { questions } = this.t;
-    const scope = 'runId' in where ? eq(questions.runId, where.runId) : lt(questions.expiresAt, where.before);
+    const scope = 'runId' in where ? eq(questions.runId, where.runId) : 'id' in where ? eq(questions.id, where.id) : lt(questions.expiresAt, where.before);
     return this.db
       .update(questions)
       .set({ status, ...patch })

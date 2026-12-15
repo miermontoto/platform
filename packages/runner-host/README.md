@@ -60,6 +60,10 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
   de una pregunta con opciones (choice) queda en `answer_option_id` y `get_answer` la devuelve en `optionId`; una que
   no es de la pregunta es null. `text` sigue siendo lo que lee el agente, y responder solo con texto vale como antes.
   `questionOptions(row)` lee las opciones guardadas.
+- `questions.close(userId, questionId)`: cierra (canceled) una pregunta pendiente, con su `events.question`; si su run
+  esperaba (waiting) solo esa, se cancela con `RH_CLOSE_REASON.questionClosed`, como al caducar. un turno que acaba en
+  failed (el informe, `onResult` fail, el timeout o lost, también si `onRunFailed` lo re-encola) o canceled cierra
+  solo sus preguntas pendientes: ya no se quedan esperando hasta caducar.
 
 ## conformidad
 

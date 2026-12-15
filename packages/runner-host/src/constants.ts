@@ -136,5 +136,6 @@ export const RH_CLOSE_REASON = {
   lost: 'runner perdido: sin latido y sin reaparición',
   unclaimed: 'ningún runner reclamó el run antes de caducar',
   questionExpired: 'la pregunta del agente caducó sin respuesta',
+  questionClosed: 'la app cerró la pregunta del agente sin respuesta',
   timeout: 'el segmento superó su tiempo máximo sin informe del runner',
 } as const;

@@ -136,12 +136,19 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
   }
 
   // --- vida de un run ---
+  // un turno que acaba en failed o canceled deja sus preguntas pendientes sin quien lea la respuesta.
+  const dropQuestions = (run: Run<K, X>) => store.closeQuestions(QUESTION_STATUS.canceled, { runId: run.id });
+  // el run waiting que ya no espera ninguna respuesta se cancela (si no, esperaría para siempre).
+  const settleWaiting = (run: Run<K, X>, why: string) => {
+    if (run.status === RUN_STATUS.waiting && store.pendingQuestions(run.id).length === 0) cancelRun(run, why);
+  };
+
   function cancelRun(run: Run<K, X>, error: string | null): Run<K, X> | null {
     const at = now();
     const closed = store.patchRun(run.id, { status: RUN_STATUS.canceled, endedAt: at, inputText: null, error, updatedAt: at }, inArray(tRuns.status, [...RUN_ACTIVE_STATUSES]));
     if (!closed) return null;
     opts.tokens.revokeRun(run.id);
-    store.closeQuestions(QUESTION_STATUS.canceled, { runId: run.id });
+    dropQuestions(run);
     forget(run.id);
     emitRun(closed);
     return closed;
@@ -418,6 +425,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
         closed = store.patchRun(run.id, { ...totals, status: RUN_STATUS.queued, inputText: decision.input, queuedAt: end, endedAt: null, error: null, updatedAt: end }, guard);
       } else if (decision.action === RESULT_ACTION.fail) {
         closed = store.patchRun(run.id, { ...totals, status: RUN_STATUS.failed, error: decision.error, endedAt: end, updatedAt: end }, guard);
+        if (closed) dropQuestions(closed);
       } else {
         const waiting = store.pendingQuestions(run.id).length > 0;
         closed = store.patchRun(
@@ -432,6 +440,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
       closed = closed && afterFailure(closed);
     } else {
       closed = store.patchRun(run.id, { ...totals, status: RUN_STATUS.canceled, inputText: null, endedAt: at, updatedAt: at }, guard);
+      if (closed) dropQuestions(closed);
     }
     // se movió mientras onResult decidía (la persona lo canceló): manda el estado de ahora.
     if (!closed) return ok({ run: { id: publicId, status: store.runAny(run.id)?.status ?? run.status } });
@@ -440,8 +449,9 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     return ok({ run: { id: publicId, status: closed.status } });
   }
 
-  // un segmento fallido: la app puede re-encolarlo (onRunFailed) con la frase de su blocker.
+  // un segmento fallido: sus preguntas se cierran y la app puede re-encolarlo (onRunFailed) con la frase de su blocker.
   function afterFailure(failed: Run<K, X>): Run<K, X> {
+    dropQuestions(failed);
     let retried: { note: string } | null = null;
     bestEffort('hooks.onRunFailed', () => (retried = opts.hooks?.onRunFailed?.(failed) ?? null));
     if (!retried) return failed;
@@ -590,6 +600,16 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
     },
     get: (userId, questionId) => store.question(userId, questionId),
     list: (userId, o = {}) => store.questions(userId, o),
+    close(userId, questionId) {
+      const closed = store.question(userId, questionId) && store.closeQuestions(QUESTION_STATUS.canceled, { id: questionId })[0];
+      if (!closed) return null;
+      const run = store.runAny(closed.runId);
+      if (run) {
+        bestEffort('events.question', () => opts.events?.question(run, closed));
+        settleWaiting(run, RH_CLOSE_REASON.questionClosed);
+      }
+      return closed;
+    },
   };
 
   // --- barrido ---
@@ -625,7 +645,7 @@ export function createRunnerHost<K extends string, X extends HostExt, H, G, E ex
       const run = store.runAny(q.runId);
       if (!run) return;
       bestEffort('events.question', () => opts.events?.question(run, q));
-      if (run.status === RUN_STATUS.waiting && store.pendingQuestions(run.id).length === 0) cancelRun(run, RH_CLOSE_REASON.questionExpired);
+      settleWaiting(run, RH_CLOSE_REASON.questionExpired);
     });
     // retención: cerrados más viejos que retentionMs, salvo los que la app aún usa.
     const old = store.runsWhere(and(inArray(tRuns.status, [...RUN_CLOSED_STATUSES]), lt(tRuns.endedAt, new Date(nowMs - (opts.retentionMs ?? RUN_RETENTION_MS)))));
