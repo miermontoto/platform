@@ -46,6 +46,13 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
 - lo de la app que no viaja (`host` del segmento) y los adjuntos que viajaron viven en memoria: tras un reinicio
   `onResult` recibe `host` undefined y la bajada de un adjunto de ese segmento es 404.
 
+## apis de la app
+
+- `runs.events(userId, runId, { after?, limit, kinds? })`: el estado del run y una página de su feed por dueño, sin
+  ningún body (`{ seq, kind, tool, createdAt }`): con `after`, los de seq mayor; sin él, los `limit` últimos (de 1 a
+  `RUN_FEED_PAGE_MAX`); `kinds: [AGENT_RUN_EVENT_KIND.tool]` deja solo las tool calls. `next` es el `after` del
+  sondeo siguiente. null = no existe o es de otro.
+
 ## conformidad
 
 `runConformance` (`./testing`) pasa un daemon sintético por http contra la app (en proceso, servida en 127.0.0.1, o

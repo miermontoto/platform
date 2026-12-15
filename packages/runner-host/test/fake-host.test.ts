@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { createToolRegistry, defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
-import { V0_ATTACHMENTS_DIR_TOKEN, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
+import { AGENT_RUN_EVENT_KIND, V0_ATTACHMENTS_DIR_TOKEN, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
 import { MACHINE_STATE, RESULT_ACTION, RH_CLOSE_REASON, RUN_SEGMENT_GRACE_MS, RUN_STATUS, RUNNER_HOST_ERROR, type HostPolicy, type PromptComposer, type RunHooks, type RunPrincipal } from '../src/index.js';
 import { createFakeHost, type FakeHostOptions } from '../src/testing/index.js';
 
@@ -248,4 +248,24 @@ test('desvincular cancela sus runs vivos; el sweeper caduca los que nadie reclam
   assert.equal(host.machines.list(USER).length, 0);
   assert.deepEqual(host.sweep(), { lost: 0, failed: 0, timedOut: 0, expired: 1, questionsExpired: 0, purged: 0 });
   assert.equal(host.runs.get(USER, stale.id)?.error, 'ninguna máquina conectada');
+});
+
+test('feed como createRunnerHost: runs.events por dueño, keyset por seq, filtro de clase y sin body', async () => {
+  const host = app();
+  const run = host.runs.create({ userId: USER, kind: 'ping' });
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  const claimed = (await d.claim()).run!;
+  const ev = (seq: number, kind: 'text' | 'tool' | 'system', tool?: string) => ({ seq, kind, body: `secreto ${seq}`, ...(tool ? { tool } : {}) });
+  d.events(claimed.id, { segment: 1, events: [ev(1, 'text'), ev(2, 'tool', 'mcp__jevi__get_context'), ev(3, 'system'), ev(4, 'tool', 'mcp__jevi__reply'), ev(5, 'text')] });
+  const tail = host.runs.events(USER, run.id, { limit: 2 })!;
+  assert.deepEqual([tail.status, tail.events.map((e) => e.seq), tail.next], [RUN_STATUS.running, [4, 5], 5]);
+  assert.deepEqual(Object.keys(tail.events[0]!).sort(), ['createdAt', 'kind', 'seq', 'tool']);
+  assert.ok(!JSON.stringify(host.runs.events(USER, run.id, { after: 0, limit: 10 })).includes('secreto'));
+  assert.deepEqual(host.runs.events(USER, run.id, { limit: 10, kinds: [AGENT_RUN_EVENT_KIND.tool] })?.events.map((e) => e.tool), ['mcp__jevi__get_context', 'mcp__jevi__reply']);
+  const first = host.runs.events(USER, run.id, { after: 1, limit: 2 })!;
+  assert.deepEqual([first.events.map((e) => e.seq), first.next], [[2, 3], 3]);
+  const rest = host.runs.events(USER, run.id, { after: first.next, limit: 2, kinds: [AGENT_RUN_EVENT_KIND.tool] })!;
+  assert.deepEqual([rest.events.map((e) => e.seq), rest.next], [[4], 5]);
+  assert.equal(host.runs.events(OTHER, run.id, { limit: 10 }), null);
 });

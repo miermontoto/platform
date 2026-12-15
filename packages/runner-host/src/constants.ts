@@ -128,6 +128,8 @@ export const QUESTION_TEXT_MAX_CHARS = 500;
 export const QUESTION_OPTIONS_MAX = 4;
 export const QUESTION_OPTION_ID_MAX_CHARS = 40;
 export const QUESTION_OPTION_LABEL_MAX_CHARS = 60;
+// tope de una página del feed de un run (RunsApi.events).
+export const RUN_FEED_PAGE_MAX = 200;
 
 /** los motivos con los que el kit cierra un run por su cuenta (el error del run). */
 export const RH_CLOSE_REASON = {

@@ -3,7 +3,7 @@
 // featuresNeeded, prompts) → composeRunV0. los errores del kit lanzan Error con su código (RUNNER_HOST_ERROR).
 
 import { randomBytes } from 'node:crypto';
-import { V0_BACKEND, V0_LEASE_REASON, V0_RESULT_STATUS, V0_RUNNER_STATE, type ClaimRequestV0, type V0Attachment, type V0RunnerState } from '@platform/runner-protocol';
+import { V0_BACKEND, V0_LEASE_REASON, V0_RESULT_STATUS, V0_RUNNER_STATE, type AgentRunEventKind, type ClaimRequestV0, type V0Attachment, type V0RunnerState } from '@platform/runner-protocol';
 import { claimResponseV0, composeRunV0, eventsBlockV0, featuresNeeded, idleResponseV0, selectSegmentPrompts, v0RunnerBlockOf } from '../compose.js';
 import {
   MACHINE_ACCEPTS_ALL,
@@ -21,7 +21,7 @@ import {
   type MachineState,
   type MessageKind,
 } from '../constants.js';
-import { newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
+import { feedNext, feedPageLimit, newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
 import type { HostExt, Machine, NoExt, ResultDecision, Run, RunSpec } from '../types.js';
 import type { FakeAnnounce, FakeDaemon, FakeHost, FakeHostOptions } from './types.js';
 
@@ -358,6 +358,15 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
           .sort((a, b) => b.id - a.id)
           .slice(0, o.limit)
           .map(copy),
+      events(userId, runId, q) {
+        const run = runOf(userId, runId);
+        if (!run) return null;
+        const limit = feedPageLimit(q.limit);
+        const own = feed.filter((e) => e.runId === run.id);
+        const matching = own.filter((e) => (q.after === undefined || e.seq > q.after) && (!q.kinds || q.kinds.includes(e.kind as AgentRunEventKind)));
+        const events = (q.after === undefined ? matching.slice(-limit) : matching.slice(0, limit)).map(({ seq, kind, tool, createdAt }) => ({ seq, kind, tool, createdAt }));
+        return { status: run.status, events, next: feedNext(events, q.after, limit, Math.max(0, ...own.map((e) => e.seq))) };
+      },
       reply(userId, runId, input) {
         const run = runOf(userId, runId);
         const closed: readonly string[] = [RUN_STATUS.waiting, RUN_STATUS.done, RUN_STATUS.failed];

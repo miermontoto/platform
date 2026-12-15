@@ -5,17 +5,21 @@ import { test } from 'node:test';
 import { eq } from 'drizzle-orm';
 import { defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
 import { z } from 'zod';
+import { AGENT_RUN_EVENT_KIND } from '@platform/runner-protocol';
 import {
   MESSAGE_KIND,
   QUESTION_STATUS,
   RH_CLOSE_REASON,
+  RUN_FEED_PAGE_MAX,
   RUN_HEARTBEAT_TIMEOUT_MS,
   RUN_LOST_TO_FAILED_MS,
   RUN_RETENTION_MS,
   RUN_SEGMENT_GRACE_MS,
   RUN_STATUS,
   RUNNER_HOST_TOOL,
+  type RunFeedQuery,
 } from '../src/index.js';
+import { feedPageLimit } from '../src/tables.js';
 import { BASE, claim, harness, machine, policy, rhTables, runToken, SEGMENT_TIMEOUT_MS, segmentPolicy, type Principal } from './host-harness.js';
 
 const MINUTE = 60_000;
@@ -205,6 +209,36 @@ test('principal: solo un token per-run vigente de un run vivo; uno de cliente (s
   assert.equal((await h.rpc(a.bearer, 'tools/list')).status, 401, 'el bearer del daemon no es del mcp');
   h.host.runs.cancel(h.userA, run.id);
   assert.equal((await h.rpc(token, 'tools/list')).status, 401, 'cancelado: revocado');
+});
+
+test('feed: runs.events por dueño, keyset por seq, con tope y filtro de clase, y nunca un body', async () => {
+  const h = harness();
+  const a = await machine(h, h.userA);
+  const run = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  await claim(h, a);
+  const ev = (seq: number, kind: string, tool?: string) => ({ seq, kind, body: `secreto ${seq}`, ...(tool ? { tool } : {}) });
+  const sent = [ev(1, 'text'), ev(2, 'tool', 'mcp__app__get_context'), ev(3, 'system'), ev(4, 'tool', 'mcp__app__reply'), ev(5, 'text')];
+  assert.equal((await h.v0(`/runs/${run.publicId}/events`, a.bearer, { segment: 1, events: sent })).status, 200);
+  const page = (q: RunFeedQuery, userId = h.userA) => h.host.runs.events(userId, run.id, q);
+
+  const tail = page({ limit: 2 })!;
+  assert.deepEqual([tail.status, tail.events.map((e) => e.seq), tail.next], [RUN_STATUS.running, [4, 5], 5]);
+  assert.deepEqual(Object.keys(tail.events[0]!).sort(), ['createdAt', 'kind', 'seq', 'tool']);
+  assert.ok(!JSON.stringify(page({ after: 0, limit: RUN_FEED_PAGE_MAX })).includes('secreto'), 'sin body');
+  const tools = page({ limit: 10, kinds: [AGENT_RUN_EVENT_KIND.tool] })!;
+  assert.deepEqual(tools.events.map((e) => [e.seq, e.kind, e.tool]), [[2, 'tool', 'mcp__app__get_context'], [4, 'tool', 'mcp__app__reply']]);
+  // con after: de menor a mayor; la página llena sigue en su último seq, la que no, en el último del feed.
+  const first = page({ after: 1, limit: 2 })!;
+  assert.deepEqual([first.events.map((e) => e.seq), first.next], [[2, 3], 3]);
+  const rest = page({ after: first.next, limit: 2, kinds: [AGENT_RUN_EVENT_KIND.tool] })!;
+  assert.deepEqual([rest.events.map((e) => e.seq), rest.next], [[4], 5]);
+  assert.deepEqual(page({ after: rest.next, limit: 2 }), { status: RUN_STATUS.running, events: [], next: 5 });
+  assert.deepEqual(page({ limit: 0 })?.events.map((e) => e.seq), [5], 'como mínimo uno');
+  assert.deepEqual([feedPageLimit(10 * RUN_FEED_PAGE_MAX), feedPageLimit(2.7)], [RUN_FEED_PAGE_MAX, 2]);
+  assert.equal(page({ limit: 10 }, h.userB), null, 'de otro usuario');
+  assert.equal(h.host.runs.events(h.userA, run.id + 1, { limit: 10 }), null);
+  const empty = h.host.runs.create({ userId: h.userA, kind: 'ping' });
+  assert.deepEqual(h.host.runs.events(h.userA, empty.id, { limit: 10 }), { status: RUN_STATUS.queued, events: [], next: 0 });
 });
 
 test('apis: crear con columnas propias, listar, cancelar, máquinas por usuario', async () => {

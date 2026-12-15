@@ -5,11 +5,11 @@
 // escrituras. lo condicional (reclamar, volver atrás un claim) es un UPDATE … WHERE con el estado esperado: quien
 // pierde la carrera recibe null.
 
-import { and, asc, desc, eq, gte, inArray, isNull, lt, max, or, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, max, or, type SQL } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { QUESTION_STATUS, RUN_STATUS, type QuestionStatus, type RunStatus } from './constants.js';
 import type { EventRow, MessageRow, QuestionRow, RunnerHostTables, SegmentRow } from './tables.js';
-import type { HostExt, Machine, Run } from './types.js';
+import type { HostExt, Machine, Run, RunFeedEvent, RunFeedQuery } from './types.js';
 
 type Db = BetterSQLite3Database<Record<string, unknown>>;
 type Tables = RunnerHostTables;
@@ -194,6 +194,20 @@ export class RunnerHostStore<K extends string, X extends HostExt> {
   feed(runId: number): EventRow[] {
     const { events } = this.t;
     return this.db.select().from(events).where(eq(events.runId, runId)).orderBy(asc(events.seq)).all();
+  }
+
+  /** una página del feed sin body, de menor a mayor seq: tras `after` o, sin él, la cola de `limit`. */
+  feedPage(runId: number, q: RunFeedQuery): RunFeedEvent[] {
+    const { events } = this.t;
+    const tail = q.after === undefined;
+    const rows = this.db
+      .select({ seq: events.seq, kind: events.kind, tool: events.tool, createdAt: events.createdAt })
+      .from(events)
+      .where(and(eq(events.runId, runId), tail ? undefined : gt(events.seq, q.after!), q.kinds && inArray(events.kind, [...q.kinds])))
+      .orderBy(tail ? desc(events.seq) : asc(events.seq))
+      .limit(q.limit)
+      .all();
+    return tail ? rows.reverse() : rows;
   }
 
   // --- mensajes ---
