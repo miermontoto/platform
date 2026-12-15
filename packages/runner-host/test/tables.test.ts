@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { getTableConfig, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { RH_CORE_COLUMNS, RH_TABLE, defineRunnerHostTables, newRunPublicId, type RhTable } from '../src/index.js';
+import { RH_CORE_COLUMNS, RH_TABLE, defineRunnerHostTables, newRunPublicId, questionOptions, type RhTable } from '../src/index.js';
 import { memoryDb, physical, pragmaColumns } from './helpers.js';
 
 const users = sqliteTable('users', { id: integer('id').primaryKey() });
@@ -51,4 +51,10 @@ test('el id público del cable: r_ + 24 hex, opaco', () => {
   const ids = new Set(Array.from({ length: 50 }, newRunPublicId));
   assert.equal(ids.size, 50);
   ids.forEach((id) => assert.match(id, /^r_[0-9a-f]{24}$/));
+});
+
+test('las opciones guardadas de una pregunta: solo las que tienen id y label de texto; sin ellas o ilegibles, ninguna', () => {
+  assert.deepEqual(questionOptions({ optionsJson: '[{"id":"a","label":"Una"},{"id":2,"label":"x"},{"id":"c"},null]' }), [{ id: 'a', label: 'Una' }]);
+  ['{', '{"id":"a"}', '"a"'].forEach((json) => assert.deepEqual(questionOptions({ optionsJson: json }), [], json));
+  assert.deepEqual(questionOptions({ optionsJson: null }), []);
 });

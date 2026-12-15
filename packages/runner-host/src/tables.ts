@@ -17,11 +17,12 @@
 import { randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { index, integer, real, sqliteTable, text, uniqueIndex, type AnySQLiteColumn, type SQLiteColumnBuilderBase } from 'drizzle-orm/sqlite-core';
-import type { AgentPromptProfile, AgentRunIsolation, RunEffort, V0BackendInfo } from '@platform/runner-protocol';
+import { AGENT_RUN_EVENT_KIND, type AgentPromptProfile, type AgentRunEventKind, type AgentRunIsolation, type RunEffort, type V0BackendInfo } from '@platform/runner-protocol';
 import {
   MACHINE_ACCEPTS_ALL,
   QUESTION_STATUS,
   RH_TABLE,
+  RUN_FEED_PAGE_MAX,
   RUN_PUBLIC_ID_BYTES,
   RUN_PUBLIC_ID_PREFIX,
   RUN_SEGMENT_GRACE_MS,
@@ -32,6 +33,7 @@ import {
   type RhTable,
   type RunStatus,
 } from './constants.js';
+import type { RunFeedQuery } from './types.js';
 
 /** una columna del núcleo tal como la ve PRAGMA table_info. */
 export interface RhColumnSpec {
@@ -369,6 +371,31 @@ export type QuestionRow = CoreTables['questions']['$inferSelect'];
 export type SegmentRow = CoreTables['segments']['$inferSelect'];
 export type EventRow = CoreTables['events']['$inferSelect'];
 export type MessageRow = CoreTables['messages']['$inferSelect'];
+
+const FEED_KINDS: ReadonlySet<string> = new Set(Object.values(AGENT_RUN_EVENT_KIND));
+/** la consulta del feed saneada (RunsApi.events), igual en los dos hosts: limit de 1 a RUN_FEED_PAGE_MAX (sin un
+ *  número finito, el tope); un after que no es un entero seguro ≥ 0 cuenta como sin after (la cola); kinds, solo las
+ *  clases que existen. */
+export const feedQuery = (q: RunFeedQuery): RunFeedQuery & { limit: number } => ({
+  limit: Number.isFinite(q.limit) ? Math.min(Math.max(Math.floor(q.limit), 1), RUN_FEED_PAGE_MAX) : RUN_FEED_PAGE_MAX,
+  ...(Number.isSafeInteger(q.after) && q.after! >= 0 ? { after: q.after } : {}),
+  ...(q.kinds === undefined ? {} : { kinds: Array.isArray(q.kinds) ? q.kinds.filter((k): k is AgentRunEventKind => FEED_KINDS.has(k)) : [] }),
+});
+/** el `after` de la página siguiente (RunFeedPage.next). */
+export const feedNext = (events: readonly { seq: number }[], after: number | undefined, limit: number, lastSeq: number): number =>
+  after !== undefined && events.length === limit ? events[events.length - 1]!.seq : lastSeq;
+
+/** las opciones guardadas de una pregunta (las de choice); [] sin ellas o con un options_json que no se lee. */
+export const questionOptions = (q: Pick<QuestionRow, 'optionsJson'>): { id: string; label: string }[] => {
+  try {
+    const parsed: unknown = JSON.parse(q.optionsJson ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((o): o is { id: string; label: string } => typeof o?.id === 'string' && typeof o?.label === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+/** optionId es una opción de la pregunta `q`. */
+export const isQuestionOption = (q: Pick<QuestionRow, 'optionsJson'> | null, optionId: string): boolean => !!q && questionOptions(q).some((o) => o.id === optionId);
 
 /** las columnas propias de una app, de sus tablas: `RunnerHostExtOf<typeof tables>` es la X de HostPolicy<K, X, H>. */
 export type RunnerHostExtOf<T extends { runs: { $inferSelect: object }; runners: { $inferSelect: object } }> = {

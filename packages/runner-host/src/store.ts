@@ -5,11 +5,11 @@
 // escrituras. lo condicional (reclamar, volver atrás un claim) es un UPDATE … WHERE con el estado esperado: quien
 // pierde la carrera recibe null.
 
-import { and, asc, desc, eq, gte, inArray, isNull, lt, max, or, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, max, or, type SQL } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { QUESTION_STATUS, RUN_STATUS, type QuestionStatus, type RunStatus } from './constants.js';
 import type { EventRow, MessageRow, QuestionRow, RunnerHostTables, SegmentRow } from './tables.js';
-import type { HostExt, Machine, Run } from './types.js';
+import type { HostExt, Machine, Run, RunFeedEvent, RunFeedQuery } from './types.js';
 
 type Db = BetterSQLite3Database<Record<string, unknown>>;
 type Tables = RunnerHostTables;
@@ -196,6 +196,20 @@ export class RunnerHostStore<K extends string, X extends HostExt> {
     return this.db.select().from(events).where(eq(events.runId, runId)).orderBy(asc(events.seq)).all();
   }
 
+  /** una página del feed sin body, de menor a mayor seq: tras `after` o, sin él, la cola de `limit`. */
+  feedPage(runId: number, q: RunFeedQuery): RunFeedEvent[] {
+    const { events } = this.t;
+    const tail = q.after === undefined;
+    const rows = this.db
+      .select({ seq: events.seq, kind: events.kind, tool: events.tool, createdAt: events.createdAt })
+      .from(events)
+      .where(and(eq(events.runId, runId), tail ? undefined : gt(events.seq, q.after!), q.kinds && inArray(events.kind, [...q.kinds])))
+      .orderBy(tail ? desc(events.seq) : asc(events.seq))
+      .limit(q.limit)
+      .all();
+    return tail ? rows.reverse() : rows;
+  }
+
   // --- mensajes ---
 
   insertMessage(values: Tables['messages']['$inferInsert']): MessageRow {
@@ -250,10 +264,10 @@ export class RunnerHostStore<K extends string, X extends HostExt> {
     return this.db.insert(this.t.questions).values(values).returning().get();
   }
 
-  /** cambia las preguntas pendientes de `runId` (o las caducadas a `before`, de todos) al estado `status`. */
-  closeQuestions(status: QuestionStatus, where: { runId: number } | { before: Date }, patch: Partial<Tables['questions']['$inferInsert']> = {}): QuestionRow[] {
+  /** cambia las preguntas pendientes de `runId`, la `id` o las caducadas a `before` (de todos) al estado `status`. */
+  closeQuestions(status: QuestionStatus, where: { runId: number } | { id: number } | { before: Date }, patch: Partial<Tables['questions']['$inferInsert']> = {}): QuestionRow[] {
     const { questions } = this.t;
-    const scope = 'runId' in where ? eq(questions.runId, where.runId) : lt(questions.expiresAt, where.before);
+    const scope = 'runId' in where ? eq(questions.runId, where.runId) : 'id' in where ? eq(questions.id, where.id) : lt(questions.expiresAt, where.before);
     return this.db
       .update(questions)
       .set({ status, ...patch })
@@ -262,13 +276,14 @@ export class RunnerHostStore<K extends string, X extends HostExt> {
       .all();
   }
 
-  answerQuestion(id: number, patch: Partial<Tables['questions']['$inferInsert']>): QuestionRow | null {
+  /** contesta la pregunta `id` en `at` si sigue pendiente y sin caducar (aunque el barrido aún no la marcara). */
+  answerQuestion(id: number, at: Date, patch: Partial<Tables['questions']['$inferInsert']>): QuestionRow | null {
     const { questions } = this.t;
     return (
       this.db
         .update(questions)
-        .set({ status: QUESTION_STATUS.answered, ...patch })
-        .where(and(eq(questions.id, id), eq(questions.status, QUESTION_STATUS.pending)))
+        .set({ status: QUESTION_STATUS.answered, answeredAt: at, ...patch })
+        .where(and(eq(questions.id, id), eq(questions.status, QUESTION_STATUS.pending), gt(questions.expiresAt, at)))
         .returning()
         .get() ?? null
     );

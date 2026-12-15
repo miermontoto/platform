@@ -46,6 +46,33 @@ every('runner-host-sweep', RUN_SWEEP_INTERVAL_MS, () => host.sweep());
 - lo de la app que no viaja (`host` del segmento) y los adjuntos que viajaron viven en memoria: tras un reinicio
   `onResult` recibe `host` undefined y la bajada de un adjunto de ese segmento es 404.
 
+## apis de la app
+
+- `runs.events(userId, runId, { after?, limit, kinds? })`: el estado del run y una página de su feed por dueño, sin
+  ningún body (`{ seq, kind, tool, createdAt }`): con `after`, los de seq mayor; sin él, los `limit` últimos (de 1 a
+  `RUN_FEED_PAGE_MAX`; uno no finito, el tope); `kinds: [AGENT_RUN_EVENT_KIND.tool]` deja solo las tool calls (una
+  clase que no existe no cuenta). un `after` que no es un entero seguro ≥ 0 cuenta como sin `after`. `next` es el
+  `after` del sondeo siguiente. null = no existe o es de otro.
+- `runnerHostTools({ questions, liveAnswer? })`: las tools del kit (`ask_user`, `get_answer`) sobre cualquier
+  `QuestionsApi`. `RunnerHost.tools` y `FakeHost.tools` son esas sobre las suyas: con el host falso una app prueba sus
+  preguntas, y su modo de desarrollo pregunta, sin http. como el de verdad, el `sweep` del falso pasa a lost el run sin
+  latido y a failed el lost demasiado tiempo; un run lost pregunta, su token vale y su latido lo reabre.
+- `runs.reply(userId, runId, { text, questionId?, optionId? })`: con `optionId` (y su `questionId`), la opción elegida
+  de una pregunta con opciones (choice) queda en `answer_option_id` y `get_answer` la devuelve en `optionId`; una que
+  no es de la pregunta es null. `text` sigue siendo lo que lee el agente, y responder solo con texto vale como antes.
+  una pregunta caducada no se contesta (null) aunque el barrido aún no la marcara. `questionOptions(row)` lee las
+  opciones guardadas.
+- `questions.close(userId, questionId)`: cierra (canceled) una pregunta pendiente, con su `events.question`; si su run
+  esperaba (waiting) solo esa, se cancela con `RH_CLOSE_REASON.questionClosed`, como al caducar. un turno que acaba en
+  failed (el informe, `onResult` fail, el timeout o lost, también si `onRunFailed` lo re-encola) o canceled cierra
+  solo sus preguntas pendientes, cada una con su `events.question` (con el run ya failed o canceled): ya no se quedan
+  esperando hasta caducar.
+- `ask_user` guarda el texto y las etiquetas sin Cc, Cf (U+202E, U+200B, U+2066-2069…), Zl, Zp, Co, Cs ni
+  ignorables (U+FE0F, U+E0000…), con los topes medidos sobre lo que queda; el texto conserva `\t` y `\n`, y U+2028 y
+  U+2029 le son `\n`. son errores para el agente: un id fuera de `QUESTION_OPTION_ID_RE` (`[A-Za-z0-9_-]{1,40}`),
+  una etiqueta (o un texto) en blanco, también solo con U+2800 o rellenos hangul, ids o etiquetas repetidos (tras NFC)
+  y un choice con menos de dos opciones.
+
 ## conformidad
 
 `runConformance` (`./testing`) pasa un daemon sintético por http contra la app (en proceso, servida en 127.0.0.1, o

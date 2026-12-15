@@ -19,6 +19,7 @@ import type { TokenIssuer } from '@platform/oauth-as';
 import type { McpTool } from '@platform/mcp-server';
 import type {
   AgentPromptProfile,
+  AgentRunEventKind,
   AgentRunIsolation,
   AgentRunnerDiscovery,
   ClaimRequestV0,
@@ -31,7 +32,7 @@ import type {
   V0RunResource,
 } from '@platform/runner-protocol';
 import type { MachineState, QuestionKind, QuestionStatus, RESULT_ACTION, RunStatus } from './constants.js';
-import type { MachineRow, MessageRow, QuestionRow, RunnerHostTables, RunRow } from './tables.js';
+import type { EventRow, MachineRow, MessageRow, QuestionRow, RunnerHostTables, RunRow } from './tables.js';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -189,13 +190,38 @@ export interface RunCreate<K extends string = string, X extends HostExt = NoExt>
   ext?: Partial<X['run']>;
 }
 
+/** qué página del feed de un run se lee (keyset por seq). */
+export interface RunFeedQuery {
+  // solo los de seq mayor, de menor a mayor; sin él, los `limit` últimos (también de menor a mayor).
+  after?: number;
+  // de 1 a RUN_FEED_PAGE_MAX.
+  limit: number;
+  // solo estas clases (tool = las tool calls); sin él, todas.
+  kinds?: readonly AgentRunEventKind[];
+}
+
+/** un evento del feed sin su body (prosa, argumentos de una tool): lo que una app puede enseñar tal cual. */
+export type RunFeedEvent = Pick<EventRow, 'seq' | 'kind' | 'tool' | 'createdAt'>;
+
+export interface RunFeedPage {
+  status: RunStatus;
+  events: RunFeedEvent[];
+  // el `after` de la página siguiente: con after y la página llena, el seq de su último evento (hay más); si no, el
+  // último seq del feed (de cualquier clase).
+  next: number;
+}
+
 export interface RunsApi<K extends string = string, X extends HostExt = NoExt> {
   create(input: RunCreate<K, X>): Run<K, X>;
   get(userId: number, runId: number): Run<K, X> | null;
   getByPublicId(userId: number, publicId: string): Run<K, X> | null;
   list(userId: number, opts?: { status?: readonly RunStatus[]; kind?: readonly K[]; limit?: number }): Run<K, X>[];
-  // input de la persona: devuelve el run a la cola (con la pregunta, la contesta); null = no existe o ya cerró.
-  reply(userId: number, runId: number, input: { text: string; questionId?: number }): Run<K, X> | null;
+  // el estado del run y una página de su feed, nunca los body; null = no existe o no es del usuario.
+  events(userId: number, runId: number, query: RunFeedQuery): RunFeedPage | null;
+  // input de la persona: devuelve el run a la cola (con la pregunta, la contesta); null = no existe o ya cerró. optionId
+  // (con questionId) es la opción elegida, una de las de la pregunta (si no, null), y queda en answer_option_id; text
+  // es lo que lee el agente.
+  reply(userId: number, runId: number, input: { text: string; questionId?: number; optionId?: string }): Run<K, X> | null;
   // cancela un run vivo (el lease del daemon responde cancel); null = no existe o ya cerró.
   cancel(userId: number, runId: number): Run<K, X> | null;
 }
@@ -214,6 +240,9 @@ export interface QuestionsApi {
   ask(userId: number, runId: number, question: QuestionAsk): QuestionRow | null;
   get(userId: number, questionId: number): QuestionRow | null;
   list(userId: number, opts?: { status?: readonly QuestionStatus[]; runId?: number }): QuestionRow[];
+  // cierra (canceled) una pregunta pendiente; el run waiting que solo esperaba esa se cancela, como al caducar
+  // (RH_CLOSE_REASON.questionClosed). null = no existe, no es del usuario o ya no está pendiente.
+  close(userId: number, questionId: number): QuestionRow | null;
 }
 
 export interface MachinesApi<X extends HostExt = NoExt> {

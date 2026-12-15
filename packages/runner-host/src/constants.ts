@@ -128,11 +128,16 @@ export const QUESTION_TEXT_MAX_CHARS = 500;
 export const QUESTION_OPTIONS_MAX = 4;
 export const QUESTION_OPTION_ID_MAX_CHARS = 40;
 export const QUESTION_OPTION_LABEL_MAX_CHARS = 60;
+// el id de una opción: ascii corto, lo que la app compara y la persona nunca ve.
+export const QUESTION_OPTION_ID_RE = new RegExp(`^[A-Za-z0-9_-]{1,${QUESTION_OPTION_ID_MAX_CHARS}}$`);
+// tope de una página del feed de un run (RunsApi.events).
+export const RUN_FEED_PAGE_MAX = 200;
 
 /** los motivos con los que el kit cierra un run por su cuenta (el error del run). */
 export const RH_CLOSE_REASON = {
   lost: 'runner perdido: sin latido y sin reaparición',
   unclaimed: 'ningún runner reclamó el run antes de caducar',
   questionExpired: 'la pregunta del agente caducó sin respuesta',
+  questionClosed: 'la app cerró la pregunta del agente sin respuesta',
   timeout: 'el segmento superó su tiempo máximo sin informe del runner',
 } as const;

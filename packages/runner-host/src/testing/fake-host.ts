@@ -3,7 +3,7 @@
 // featuresNeeded, prompts) → composeRunV0. los errores del kit lanzan Error con su código (RUNNER_HOST_ERROR).
 
 import { randomBytes } from 'node:crypto';
-import { V0_BACKEND, V0_LEASE_REASON, V0_RESULT_STATUS, V0_RUNNER_STATE, type ClaimRequestV0, type V0Attachment, type V0RunnerState } from '@platform/runner-protocol';
+import { V0_BACKEND, V0_LEASE_REASON, V0_RESULT_STATUS, V0_RUNNER_STATE, type AgentRunEventKind, type ClaimRequestV0, type V0Attachment, type V0RunnerState } from '@platform/runner-protocol';
 import { claimResponseV0, composeRunV0, eventsBlockV0, featuresNeeded, idleResponseV0, selectSegmentPrompts, v0RunnerBlockOf } from '../compose.js';
 import {
   MACHINE_ACCEPTS_ALL,
@@ -15,14 +15,17 @@ import {
   RH_CLOSE_REASON,
   RUN_ACTIVE_STATUSES,
   RUN_HEARTBEAT_INTERVAL_MS,
+  RUN_HEARTBEAT_TIMEOUT_MS,
+  RUN_LOST_TO_FAILED_MS,
   RUN_SEGMENT_GRACE_MS,
   RUN_STATUS,
   RUNNER_HOST_ERROR,
   type MachineState,
   type MessageKind,
 } from '../constants.js';
-import { newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
-import type { HostExt, Machine, NoExt, ResultDecision, Run, RunSpec } from '../types.js';
+import { feedNext, feedQuery, isQuestionOption, newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
+import { runnerHostTools } from '../tools.js';
+import type { HostExt, Machine, NoExt, QuestionsApi, ResultDecision, Run, RunSpec } from '../types.js';
 import type { FakeAnnounce, FakeDaemon, FakeHost, FakeHostOptions } from './types.js';
 
 const FAKE_TOKEN_BYTES = 16;
@@ -79,32 +82,43 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
     messages.push(row);
     opts.notifier?.message(copy(run), copy(row));
   };
-  const closeQuestions = (runId: number, status: QuestionRow['status']) =>
-    questions.filter((q) => q.runId === runId && q.status === QUESTION_STATUS.pending).forEach((q) => (q.status = status));
+  const pending = (runId: number) => questions.filter((q) => q.runId === runId && q.status === QUESTION_STATUS.pending);
+  // un turno que acaba en failed o canceled deja sus preguntas pendientes sin quien lea la respuesta: se cierran, cada
+  // una con su events.question, como en createRunnerHost.
+  const dropQuestions = (run: Run<K, X>) =>
+    pending(run.id).forEach((q) => {
+      q.status = QUESTION_STATUS.canceled;
+      opts.events?.question(copy(run), copy(q));
+    });
   const cancel = (run: Run<K, X>, error: string | null) => {
     Object.assign(run, { status: RUN_STATUS.canceled, endedAt: now(), inputText: null, error });
     revoke(run.id);
-    closeQuestions(run.id, QUESTION_STATUS.canceled);
+    dropQuestions(run);
     touch(run);
+  };
+  // el run waiting que ya no espera ninguna respuesta se cancela, como en createRunnerHost.
+  const settleWaiting = (run: Run<K, X>, why: string) => {
+    if (run.status === RUN_STATUS.waiting && pending(run.id).length === 0) cancel(run, why);
   };
   const requeue = (run: Run<K, X>, input: string | null) => {
     Object.assign(run, { status: RUN_STATUS.queued, inputText: input, queuedAt: now(), endedAt: null, error: null });
     touch(run);
   };
-  // failed; la app puede re-encolarlo (onRunFailed) con la nota de su blocker.
+  // failed con sus preguntas cerradas; la app puede re-encolarlo (onRunFailed) con la nota de su blocker.
   const failRun = (run: Run<K, X>, error: string | null) => {
     Object.assign(run, { status: RUN_STATUS.failed, error, endedAt: now() });
+    dropQuestions(run);
     const retried = opts.hooks?.onRunFailed?.(copy(run));
     if (!retried) return;
     requeue(run, run.inputText);
     message(run, MESSAGE_KIND.blocker, retried.note);
   };
   const live = (run: Run<K, X>) => run.status === RUN_STATUS.running || run.status === RUN_STATUS.lost;
-  // pasado su timeout y la gracia, sin informe: failed con el segmento cerrado, como createRunnerHost.
-  const timeOut = (run: Run<K, X>) => {
+  // sin informe (pasado su timeout y la gracia, o lost demasiado): failed con el segmento cerrado, como createRunnerHost.
+  const failUnreported = (run: Run<K, X>, error: string) => {
     revoke(run.id);
     segments.filter((s) => s.runId === run.id && s.segment === run.segment && s.endedAt === null).forEach((s) => (s.endedAt = now()));
-    failRun(run, RH_CLOSE_REASON.timeout);
+    failRun(run, error);
     answering.delete(run.id);
     touch(run);
     opts.hooks?.onTurnClosed?.(copy(run));
@@ -234,10 +248,12 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         if (run.status === RUN_STATUS.canceled) return { cancel: true, reason: V0_LEASE_REASON.canceled };
         if (!live(run)) return { cancel: true, reason: V0_LEASE_REASON.closed };
         if (segmentOverdue(run, clock())) {
-          timeOut(run);
+          failUnreported(run, RH_CLOSE_REASON.timeout);
           return { cancel: true, reason: V0_LEASE_REASON.closed };
         }
+        const reopened = run.status === RUN_STATUS.lost;
         Object.assign(run, { status: RUN_STATUS.running, lastHeartbeatAt: now(), segmentToolCalls: body.toolCalls ?? run.segmentToolCalls });
+        if (reopened) touch(run);
         const verdict = opts.hooks?.onHeartbeat?.(copy(run));
         if (verdict) {
           cancel(run, verdict.reason);
@@ -275,14 +291,19 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         if (body.status === V0_RESULT_STATUS.done) {
           const decision: ResultDecision = (await opts.hooks?.onResult?.(copy(run), body, hosts.get(segKey(run.id, body.segment)))) ?? { action: RESULT_ACTION.accept };
           if (decision.action === RESULT_ACTION.requeue) requeue(run, decision.input);
-          else if (decision.action === RESULT_ACTION.fail) Object.assign(run, { status: RUN_STATUS.failed, error: decision.error, endedAt: now() });
-          else {
-            const waiting = questions.some((q) => q.runId === run.id && q.status === QUESTION_STATUS.pending);
+          else if (decision.action === RESULT_ACTION.fail) {
+            Object.assign(run, { status: RUN_STATUS.failed, error: decision.error, endedAt: now() });
+            dropQuestions(run);
+          } else {
+            const waiting = pending(run.id).length > 0;
             Object.assign(run, { status: waiting ? RUN_STATUS.waiting : RUN_STATUS.done, result: body.result ?? null, inputText: null, endedAt: waiting ? null : now() });
             if (body.result) message(run, MESSAGE_KIND.result, body.result);
           }
         } else if (body.status === V0_RESULT_STATUS.failed) failRun(run, body.error ?? null);
-        else Object.assign(run, { status: RUN_STATUS.canceled, inputText: null, endedAt: now() });
+        else {
+          Object.assign(run, { status: RUN_STATUS.canceled, inputText: null, endedAt: now() });
+          dropQuestions(run);
+        }
         answering.delete(run.id);
         touch(run);
         opts.hooks?.onTurnClosed?.(copy(run));
@@ -302,6 +323,47 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
       },
     };
   }
+
+  const questionsApi: QuestionsApi = {
+    ask(userId, runId, q) {
+      const run = runOf(userId, runId);
+      if (!run || !live(run)) return null;
+      const row: QuestionRow = {
+        id: ++ids.question,
+        runId,
+        userId,
+        kind: q.kind,
+        text: q.text,
+        optionsJson: q.options ? JSON.stringify(q.options) : null,
+        status: QUESTION_STATUS.pending,
+        answerOptionId: null,
+        answerText: null,
+        expiresAt: q.expiresAt ?? new Date(clock() + QUESTION_TTL_MS),
+        answeredAt: null,
+        createdAt: now(),
+        formJson: null,
+        answersJson: null,
+      };
+      questions.push(row);
+      opts.events?.question(copy(run), copy(row));
+      opts.notifier?.question(copy(run), copy(row));
+      return copy(row);
+    },
+    get: (userId, questionId) => {
+      const q = questions.find((r) => r.id === questionId && r.userId === userId);
+      return q ? copy(q) : null;
+    },
+    list: (userId, o = {}) => questions.filter((q) => q.userId === userId && (!o.status || o.status.includes(q.status)) && (o.runId === undefined || q.runId === o.runId)).map(copy),
+    close(userId, questionId) {
+      const q = questions.find((r) => r.id === questionId && r.userId === userId && r.status === QUESTION_STATUS.pending);
+      if (!q) return null;
+      q.status = QUESTION_STATUS.canceled;
+      const run = runs.find((r) => r.id === q.runId)!;
+      opts.events?.question(copy(run), copy(q));
+      settleWaiting(run, RH_CLOSE_REASON.questionClosed);
+      return copy(q);
+    },
+  };
 
   const api: FakeHost<K, X> = {
     runs: {
@@ -358,14 +420,27 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
           .sort((a, b) => b.id - a.id)
           .slice(0, o.limit)
           .map(copy),
+      events(userId, runId, query) {
+        const run = runOf(userId, runId);
+        if (!run) return null;
+        const q = feedQuery(query);
+        const own = feed.filter((e) => e.runId === run.id);
+        const matching = own.filter((e) => (q.after === undefined || e.seq > q.after) && (!q.kinds || q.kinds.includes(e.kind as AgentRunEventKind)));
+        const events = (q.after === undefined ? matching.slice(-q.limit) : matching.slice(0, q.limit)).map(({ seq, kind, tool, createdAt }) => ({ seq, kind, tool, createdAt }));
+        return { status: run.status, events, next: feedNext(events, q.after, q.limit, Math.max(0, ...own.map((e) => e.seq))) };
+      },
       reply(userId, runId, input) {
         const run = runOf(userId, runId);
         const closed: readonly string[] = [RUN_STATUS.waiting, RUN_STATUS.done, RUN_STATUS.failed];
         if (!run || !closed.includes(run.status)) return null;
-        const question = input.questionId === undefined ? null : questions.find((q) => q.id === input.questionId && q.runId === run.id && q.status === QUESTION_STATUS.pending);
-        if (question === undefined) return null;
+        // pendiente y sin caducar, aunque el barrido aún no la marcara (como answerQuestion)
+        const question =
+          input.questionId === undefined
+            ? null
+            : questions.find((q) => q.id === input.questionId && q.runId === run.id && q.status === QUESTION_STATUS.pending && q.expiresAt.getTime() > clock());
+        if (question === undefined || (input.optionId !== undefined && !isQuestionOption(question, input.optionId))) return null;
         if (question) {
-          Object.assign(question, { status: QUESTION_STATUS.answered, answerText: input.text, answeredAt: now() });
+          Object.assign(question, { status: QUESTION_STATUS.answered, answerText: input.text, answerOptionId: input.optionId ?? null, answeredAt: now() });
           answering.set(run.id, question.id);
           opts.events?.question(copy(run), copy(question));
         }
@@ -415,44 +490,16 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
       },
     },
 
-    questions: {
-      ask(userId, runId, q) {
-        const run = runOf(userId, runId);
-        if (!run || run.status !== RUN_STATUS.running) return null;
-        const row: QuestionRow = {
-          id: ++ids.question,
-          runId,
-          userId,
-          kind: q.kind,
-          text: q.text,
-          optionsJson: q.options ? JSON.stringify(q.options) : null,
-          status: QUESTION_STATUS.pending,
-          answerOptionId: null,
-          answerText: null,
-          expiresAt: q.expiresAt ?? new Date(clock() + QUESTION_TTL_MS),
-          answeredAt: null,
-          createdAt: now(),
-          formJson: null,
-          answersJson: null,
-        };
-        questions.push(row);
-        opts.events?.question(copy(run), copy(row));
-        opts.notifier?.question(copy(run), copy(row));
-        return copy(row);
-      },
-      get: (userId, questionId) => {
-        const q = questions.find((r) => r.id === questionId && r.userId === userId);
-        return q ? copy(q) : null;
-      },
-      list: (userId, o = {}) => questions.filter((q) => q.userId === userId && (!o.status || o.status.includes(q.status)) && (o.runId === undefined || q.runId === o.runId)).map(copy),
-    },
+    questions: questionsApi,
+
+    tools: runnerHostTools<K, X, null>({ questions: questionsApi, ...(opts.prompts.liveAnswer ? { liveAnswer: (run, q) => opts.prompts.liveAnswer!(run, q) } : {}) }),
 
     pair,
 
     principal(token) {
       const t = tokens.get(token);
       const run = t && runs.find((r) => r.id === t.runId);
-      if (!t || !run || run.segment !== t.segment || run.status !== RUN_STATUS.running || segmentOverdue(run, clock())) return null;
+      if (!t || !run || run.segment !== t.segment || !live(run) || segmentOverdue(run, clock())) return null;
       return { userId: t.userId, clientId: t.clientId, scope: mcp.scope, grant: null, run: copy(run), segment: t.segment };
     },
 
@@ -462,12 +509,26 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
 
     sweep(nowMs = clock()) {
       const late = runs.filter((r) => live(r) && segmentOverdue(r, nowMs));
-      late.forEach(timeOut);
+      late.forEach((r) => failUnreported(r, RH_CLOSE_REASON.timeout));
+      // sin latido → lost (su latido lo reabre); lost demasiado → failed.
+      const silent = runs.filter((r) => r.status === RUN_STATUS.running && r.lastHeartbeatAt !== null && r.lastHeartbeatAt.getTime() < nowMs - RUN_HEARTBEAT_TIMEOUT_MS);
+      silent.forEach((r) => {
+        Object.assign(r, { status: RUN_STATUS.lost, updatedAt: new Date(nowMs) });
+        opts.events?.run(copy(r));
+      });
+      const gone = runs.filter((r) => r.status === RUN_STATUS.lost && r.updatedAt.getTime() < nowMs - RUN_LOST_TO_FAILED_MS);
+      gone.forEach((r) => failUnreported(r, RH_CLOSE_REASON.lost));
       const expired = runs.filter((r) => r.status === RUN_STATUS.queued && r.expiresAt !== null && r.expiresAt.getTime() <= nowMs);
       expired.forEach((r) => cancel(r, opts.hooks?.explainUnclaimed?.(copy(r), nowMs) ?? null));
+      // preguntas caducadas; el run que solo esperaba esa respuesta se cancela.
       const stale = questions.filter((q) => q.status === QUESTION_STATUS.pending && q.expiresAt.getTime() <= nowMs);
-      stale.forEach((q) => (q.status = QUESTION_STATUS.expired));
-      return { lost: 0, failed: 0, timedOut: late.length, expired: expired.length, questionsExpired: stale.length, purged: 0 };
+      stale.forEach((q) => {
+        q.status = QUESTION_STATUS.expired;
+        const run = runs.find((r) => r.id === q.runId)!;
+        opts.events?.question(copy(run), copy(q));
+        settleWaiting(run, RH_CLOSE_REASON.questionExpired);
+      });
+      return { lost: silent.length, failed: gone.length, timedOut: late.length, expired: expired.length, questionsExpired: stale.length, purged: 0 };
     },
   };
   return api;
