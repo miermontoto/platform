@@ -5,7 +5,21 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import { createToolRegistry, defineTool, TOOL_ACCESS, type McpTool } from '@platform/mcp-server';
 import { AGENT_RUN_EVENT_KIND, V0_ATTACHMENTS_DIR_TOKEN, V0_FEATURE, type ToolsetV1 } from '@platform/runner-protocol';
-import { MACHINE_STATE, RESULT_ACTION, RH_CLOSE_REASON, RUN_SEGMENT_GRACE_MS, RUN_STATUS, RUNNER_HOST_ERROR, type HostPolicy, type PromptComposer, type RunHooks, type RunPrincipal } from '../src/index.js';
+import {
+  MACHINE_STATE,
+  RESULT_ACTION,
+  RH_CLOSE_REASON,
+  RUN_HEARTBEAT_TIMEOUT_MS,
+  RUN_LOST_TO_FAILED_MS,
+  RUN_SEGMENT_GRACE_MS,
+  RUN_STATUS,
+  RUNNER_HOST_ERROR,
+  RUNNER_HOST_TOOL,
+  type HostPolicy,
+  type PromptComposer,
+  type RunHooks,
+  type RunPrincipal,
+} from '../src/index.js';
 import { createFakeHost, type FakeHostOptions } from '../src/testing/index.js';
 
 type Kind = 'meal' | 'ping' | 'weekly';
@@ -268,4 +282,84 @@ test('feed como createRunnerHost: runs.events por dueño, keyset por seq, filtro
   const rest = host.runs.events(USER, run.id, { after: first.next, limit: 2, kinds: [AGENT_RUN_EVENT_KIND.tool] })!;
   assert.deepEqual([rest.events.map((e) => e.seq), rest.next], [[4], 5]);
   assert.equal(host.runs.events(OTHER, run.id, { limit: 10 }), null);
+});
+
+type P = RunPrincipal<Kind, X, null>;
+// las tools del kit del host falso por un registro, como el endpoint mcp: el json del resultado o el texto del error.
+const kitCall = (host: ReturnType<typeof app>) => {
+  const registry = createToolRegistry<P>({ tools: host.tools, allow: (p) => p.run !== null });
+  return async (token: string, name: string, args: object) => {
+    const principal = host.principal(token);
+    assert.ok(principal, 'el token resuelve');
+    const out = await registry.call(principal, name, args);
+    const text = out.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
+    return out.isError ? { error: text } : (JSON.parse(text) as Record<string, unknown>);
+  };
+};
+const ASK_OPTIONS = [
+  { id: 'a', label: 'Una' },
+  { id: 'b', label: 'Otra' },
+];
+
+test('tools del kit sobre el host falso: ask_user deja el run waiting, reply lo re-encola y get_answer lee la respuesta con liveAnswer', async () => {
+  const host = app({ prompts: { segment: () => ({ first: () => 'first', resume: () => 'resume', retry: () => 'retry', fallback: () => 'fallback' }), liveAnswer: (_run, q) => `la persona eligió ${q.answerText}` } });
+  assert.deepEqual(host.tools.map((t) => t.name), [RUNNER_HOST_TOOL.ask, RUNNER_HOST_TOOL.answer]);
+  // en el registro de una app con su propio principal (el grant de jevi es unknown), junto a sus tools.
+  assert.equal(createToolRegistry<RunPrincipal<Kind, X, unknown>>({ tools: [...host.tools], allow: () => true }).list({ userId: USER, clientId: 'c', scope: 'run', grant: null, run: null, segment: null }).length, 2);
+  const call = kitCall(host);
+  const run = host.runs.create({ userId: USER, kind: 'weekly' });
+  const d = host.pair(USER, FULL);
+  host.machines.confirm(USER, d.machine.id);
+  const first = (await d.claim()).run!;
+  assert.match(String((await call(first.mcpServers[0]!.token, RUNNER_HOST_TOOL.ask, { kind: 'choice', text: '¿cuál?' })).error), /options/);
+  const asked = await call(first.mcpServers[0]!.token, RUNNER_HOST_TOOL.ask, { kind: 'choice', text: '¿cuál?', options: ASK_OPTIONS });
+  assert.equal(asked.status, 'pending');
+  assert.deepEqual(JSON.parse(host.questions.get(USER, asked.questionId as number)!.optionsJson!), ASK_OPTIONS);
+  await d.result(first.id, { segment: 1, status: 'done', session: { handle: 's1', resumed: false } });
+  assert.equal(host.runs.get(USER, run.id)?.status, RUN_STATUS.waiting);
+  host.runs.reply(USER, run.id, { text: 'b', questionId: asked.questionId as number });
+  const next = (await d.claim()).run!;
+  const answer = await call(next.mcpServers[0]!.token, RUNNER_HOST_TOOL.answer, { questionId: asked.questionId });
+  assert.deepEqual([answer.status, answer.answer, answer.text], ['answered', 'b', 'la persona eligió b']);
+  assert.match(String((await call(next.mcpServers[0]!.token, RUNNER_HOST_TOOL.answer, { questionId: 999 })).error), /desconocida/);
+});
+
+test('lost como createRunnerHost: el barrido lo marca sin latido, sigue preguntando con su token, su latido lo reabre y lost demasiado sale failed', async () => {
+  let t = 0;
+  const turns: string[] = [];
+  const statuses: string[] = [];
+  const host = app({
+    now: () => t,
+    // un timeout que el barrido de lost no alcanza.
+    policy: { machine: () => MACHINE_STATE.ok, segment: () => ({ profile: 'read', isolation: 'worktree', toolset: toolset([RUNNER_HOST_TOOL.ask]), timeoutMs: 2 * RUN_LOST_TO_FAILED_MS }) },
+    hooks: { onTurnClosed: (r) => turns.push(`${r.status} ${r.error}`) },
+    events: { run: (r) => statuses.push(r.status), feed: () => {}, question: () => {}, machine: () => {} },
+  });
+  const call = kitCall(host);
+  const run = host.runs.create({ userId: USER, kind: 'ping' });
+  const d = host.pair(USER, FULL);
+  const claimed = (await d.claim()).run!;
+  const token = claimed.mcpServers[0]!.token;
+  t += RUN_HEARTBEAT_TIMEOUT_MS;
+  assert.equal(host.sweep().lost, 0, 'justo en el límite, no');
+  t += 1;
+  assert.deepEqual(host.sweep(), { lost: 1, failed: 0, timedOut: 0, expired: 0, questionsExpired: 0, purged: 0 });
+  assert.equal(host.runs.get(USER, run.id)?.status, RUN_STATUS.lost);
+  assert.equal(host.principal(token)?.run?.status, RUN_STATUS.lost, 'un run lost sigue siendo de su máquina');
+  assert.equal((await call(token, RUNNER_HOST_TOOL.ask, { kind: 'yes_no', text: '¿sigo?' })).status, 'pending');
+  assert.ok(host.questions.ask(USER, run.id, { kind: 'text', text: '¿y la app?' }));
+  assert.deepEqual(d.lease(claimed.id, { segment: 1 }), { cancel: false });
+  assert.equal(host.runs.get(USER, run.id)?.status, RUN_STATUS.running);
+  t += RUN_HEARTBEAT_TIMEOUT_MS + 1;
+  assert.equal(host.sweep().lost, 1);
+  t += RUN_LOST_TO_FAILED_MS;
+  assert.equal(host.sweep().failed, 0, 'justo en el límite, no');
+  t += 1;
+  assert.deepEqual(host.sweep(), { lost: 0, failed: 1, timedOut: 0, expired: 0, questionsExpired: 0, purged: 0 });
+  const closed = host.runs.get(USER, run.id)!;
+  assert.deepEqual([closed.status, closed.error], [RUN_STATUS.failed, RH_CLOSE_REASON.lost]);
+  assert.equal(host.principal(token), null);
+  assert.notEqual(host.segments(run.id)[0]?.endedAt, null);
+  assert.deepEqual(turns, [`${RUN_STATUS.failed} ${RH_CLOSE_REASON.lost}`]);
+  assert.deepEqual(statuses, [RUN_STATUS.queued, RUN_STATUS.running, RUN_STATUS.lost, RUN_STATUS.running, RUN_STATUS.lost, RUN_STATUS.failed]);
 });

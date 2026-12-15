@@ -15,6 +15,8 @@ import {
   RH_CLOSE_REASON,
   RUN_ACTIVE_STATUSES,
   RUN_HEARTBEAT_INTERVAL_MS,
+  RUN_HEARTBEAT_TIMEOUT_MS,
+  RUN_LOST_TO_FAILED_MS,
   RUN_SEGMENT_GRACE_MS,
   RUN_STATUS,
   RUNNER_HOST_ERROR,
@@ -22,7 +24,8 @@ import {
   type MessageKind,
 } from '../constants.js';
 import { feedNext, feedPageLimit, newRunPublicId, segmentOverdue, type EventRow, type MachineRow, type MessageRow, type QuestionRow, type RunRow, type SegmentRow } from '../tables.js';
-import type { HostExt, Machine, NoExt, ResultDecision, Run, RunSpec } from '../types.js';
+import { runnerHostTools } from '../tools.js';
+import type { HostExt, Machine, NoExt, QuestionsApi, ResultDecision, Run, RunSpec } from '../types.js';
 import type { FakeAnnounce, FakeDaemon, FakeHost, FakeHostOptions } from './types.js';
 
 const FAKE_TOKEN_BYTES = 16;
@@ -100,11 +103,11 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
     message(run, MESSAGE_KIND.blocker, retried.note);
   };
   const live = (run: Run<K, X>) => run.status === RUN_STATUS.running || run.status === RUN_STATUS.lost;
-  // pasado su timeout y la gracia, sin informe: failed con el segmento cerrado, como createRunnerHost.
-  const timeOut = (run: Run<K, X>) => {
+  // sin informe (pasado su timeout y la gracia, o lost demasiado): failed con el segmento cerrado, como createRunnerHost.
+  const failUnreported = (run: Run<K, X>, error: string) => {
     revoke(run.id);
     segments.filter((s) => s.runId === run.id && s.segment === run.segment && s.endedAt === null).forEach((s) => (s.endedAt = now()));
-    failRun(run, RH_CLOSE_REASON.timeout);
+    failRun(run, error);
     answering.delete(run.id);
     touch(run);
     opts.hooks?.onTurnClosed?.(copy(run));
@@ -234,10 +237,12 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
         if (run.status === RUN_STATUS.canceled) return { cancel: true, reason: V0_LEASE_REASON.canceled };
         if (!live(run)) return { cancel: true, reason: V0_LEASE_REASON.closed };
         if (segmentOverdue(run, clock())) {
-          timeOut(run);
+          failUnreported(run, RH_CLOSE_REASON.timeout);
           return { cancel: true, reason: V0_LEASE_REASON.closed };
         }
+        const reopened = run.status === RUN_STATUS.lost;
         Object.assign(run, { status: RUN_STATUS.running, lastHeartbeatAt: now(), segmentToolCalls: body.toolCalls ?? run.segmentToolCalls });
+        if (reopened) touch(run);
         const verdict = opts.hooks?.onHeartbeat?.(copy(run));
         if (verdict) {
           cancel(run, verdict.reason);
@@ -302,6 +307,38 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
       },
     };
   }
+
+  const questionsApi: QuestionsApi = {
+    ask(userId, runId, q) {
+      const run = runOf(userId, runId);
+      if (!run || !live(run)) return null;
+      const row: QuestionRow = {
+        id: ++ids.question,
+        runId,
+        userId,
+        kind: q.kind,
+        text: q.text,
+        optionsJson: q.options ? JSON.stringify(q.options) : null,
+        status: QUESTION_STATUS.pending,
+        answerOptionId: null,
+        answerText: null,
+        expiresAt: q.expiresAt ?? new Date(clock() + QUESTION_TTL_MS),
+        answeredAt: null,
+        createdAt: now(),
+        formJson: null,
+        answersJson: null,
+      };
+      questions.push(row);
+      opts.events?.question(copy(run), copy(row));
+      opts.notifier?.question(copy(run), copy(row));
+      return copy(row);
+    },
+    get: (userId, questionId) => {
+      const q = questions.find((r) => r.id === questionId && r.userId === userId);
+      return q ? copy(q) : null;
+    },
+    list: (userId, o = {}) => questions.filter((q) => q.userId === userId && (!o.status || o.status.includes(q.status)) && (o.runId === undefined || q.runId === o.runId)).map(copy),
+  };
 
   const api: FakeHost<K, X> = {
     runs: {
@@ -424,44 +461,16 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
       },
     },
 
-    questions: {
-      ask(userId, runId, q) {
-        const run = runOf(userId, runId);
-        if (!run || run.status !== RUN_STATUS.running) return null;
-        const row: QuestionRow = {
-          id: ++ids.question,
-          runId,
-          userId,
-          kind: q.kind,
-          text: q.text,
-          optionsJson: q.options ? JSON.stringify(q.options) : null,
-          status: QUESTION_STATUS.pending,
-          answerOptionId: null,
-          answerText: null,
-          expiresAt: q.expiresAt ?? new Date(clock() + QUESTION_TTL_MS),
-          answeredAt: null,
-          createdAt: now(),
-          formJson: null,
-          answersJson: null,
-        };
-        questions.push(row);
-        opts.events?.question(copy(run), copy(row));
-        opts.notifier?.question(copy(run), copy(row));
-        return copy(row);
-      },
-      get: (userId, questionId) => {
-        const q = questions.find((r) => r.id === questionId && r.userId === userId);
-        return q ? copy(q) : null;
-      },
-      list: (userId, o = {}) => questions.filter((q) => q.userId === userId && (!o.status || o.status.includes(q.status)) && (o.runId === undefined || q.runId === o.runId)).map(copy),
-    },
+    questions: questionsApi,
+
+    tools: runnerHostTools<K, X, null>({ questions: questionsApi, ...(opts.prompts.liveAnswer ? { liveAnswer: (run, q) => opts.prompts.liveAnswer!(run, q) } : {}) }),
 
     pair,
 
     principal(token) {
       const t = tokens.get(token);
       const run = t && runs.find((r) => r.id === t.runId);
-      if (!t || !run || run.segment !== t.segment || run.status !== RUN_STATUS.running || segmentOverdue(run, clock())) return null;
+      if (!t || !run || run.segment !== t.segment || !live(run) || segmentOverdue(run, clock())) return null;
       return { userId: t.userId, clientId: t.clientId, scope: mcp.scope, grant: null, run: copy(run), segment: t.segment };
     },
 
@@ -471,12 +480,20 @@ export function createFakeHost<K extends string, X extends HostExt = NoExt, H = 
 
     sweep(nowMs = clock()) {
       const late = runs.filter((r) => live(r) && segmentOverdue(r, nowMs));
-      late.forEach(timeOut);
+      late.forEach((r) => failUnreported(r, RH_CLOSE_REASON.timeout));
+      // sin latido → lost (su latido lo reabre); lost demasiado → failed.
+      const silent = runs.filter((r) => r.status === RUN_STATUS.running && r.lastHeartbeatAt !== null && r.lastHeartbeatAt.getTime() < nowMs - RUN_HEARTBEAT_TIMEOUT_MS);
+      silent.forEach((r) => {
+        Object.assign(r, { status: RUN_STATUS.lost, updatedAt: new Date(nowMs) });
+        opts.events?.run(copy(r));
+      });
+      const gone = runs.filter((r) => r.status === RUN_STATUS.lost && r.updatedAt.getTime() < nowMs - RUN_LOST_TO_FAILED_MS);
+      gone.forEach((r) => failUnreported(r, RH_CLOSE_REASON.lost));
       const expired = runs.filter((r) => r.status === RUN_STATUS.queued && r.expiresAt !== null && r.expiresAt.getTime() <= nowMs);
       expired.forEach((r) => cancel(r, opts.hooks?.explainUnclaimed?.(copy(r), nowMs) ?? null));
       const stale = questions.filter((q) => q.status === QUESTION_STATUS.pending && q.expiresAt.getTime() <= nowMs);
       stale.forEach((q) => (q.status = QUESTION_STATUS.expired));
-      return { lost: 0, failed: 0, timedOut: late.length, expired: expired.length, questionsExpired: stale.length, purged: 0 };
+      return { lost: silent.length, failed: gone.length, timedOut: late.length, expired: expired.length, questionsExpired: stale.length, purged: 0 };
     },
   };
   return api;

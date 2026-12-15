@@ -2,20 +2,23 @@
 // tools mcp, sus prompts y su pantalla de vinculación sin http ni db (createRunnerHost es el de verdad). usa la misma
 // política, los mismos prompts y el mismo composeRunV0 que el host de verdad: lo que responde un claim es el cable.
 // límites (lo que NO hace):
-// - ni router v0 ni endpoint mcp: el daemon se conduce con FakeDaemon y las tools se llaman con principal().
+// - ni router v0 ni endpoint mcp: el daemon se conduce con FakeDaemon y las tools se llaman con principal(); `tools`
+//   son las del kit (ask_user, get_answer) sobre sus preguntas, como RunnerHost.tools.
 // - ni oauth ni tokens de verdad: pair() da la máquina ya autenticada y el token per-run es un id opaco en memoria.
 // - ni db: las filas son objetos con la forma de rh_* (con `defaults` para las columnas de la app); nada persiste.
 // - pending (sin confirmar) viaja como paused, como en createRunnerHost.
 // - un segmento con features sin anunciar lanza missing_features (createRunnerHost lo devuelve a la cola con ellas en
 //   requires y loguea): así la prueba de la app lo ve.
 // - events de un segmento superado responde accepted 0 (createRunnerHost: 409 segment_superseded o run_closed).
-// - ni sweeper de latidos (lost, failed) ni retención: sweep() solo cierra segmentos pasados de tiempo (como el
-//   latido) y caduca runs en cola y preguntas.
+// - sin retención: sweep() cierra segmentos pasados de tiempo (como el latido), pasa a lost el running sin latido y a
+//   failed el lost demasiado tiempo, y caduca runs en cola y preguntas. un run lost sigue vivo: pregunta, su token vale
+//   y su latido lo reabre.
 // - la fila de la máquina nace al vincular (pair), no en su primer claim; un claim reemplaza su anuncio.
 // - onRunFailed que devuelve algo re-encola el run aquí (la app no puede tocar estas filas) con su nota de blocker.
 // - una sola cola por usuario sin accepts (MACHINE_ACCEPTS_ALL) ni afinidad salvo la sesión: viaja si el segmento
 //   anterior fue en la misma máquina.
 
+import type { McpTool } from '@platform/mcp-server';
 import type { ClaimResponseV0, EventsRequestV0, EventsResponseV0, LeaseRequestV0, LeaseResponseV0, ResultRequestV0, ResultResponseV0, UnpairResponseV0 } from '@platform/runner-protocol';
 import type { EventRow, MessageRow, SegmentRow } from '../tables.js';
 import type {
@@ -82,6 +85,8 @@ export interface FakeHost<K extends string = string, X extends HostExt = NoExt> 
   pair(userId: number, announce?: FakeAnnounce): FakeDaemon<X>;
   // el principal del token per-run de un claim (null = desconocido o revocado).
   principal(token: string): RunPrincipal<K, X, null> | null;
+  // las tools del kit para el agente de un run (ask_user, get_answer), como RunnerHost.tools.
+  tools: McpTool<RunPrincipal<K, X, null>>[];
   // el feed, los segmentos y el hilo de un run.
   feed(runId: number): EventRow[];
   segments(runId: number): SegmentRow[];
