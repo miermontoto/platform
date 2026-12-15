@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage } from 'node:http';
 import { after, before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload, type KeyLike } from 'jose';
-import { createOidcClient, type OidcClient } from '../src/index.js';
+import { createOidcClient, type OidcClient } from '../src/index.ts';
 
 const CLIENT = { clientId: 'app', clientSecret: 's3cret', redirectUri: 'https://app.test/api/auth/oidc/callback' };
 const ALG = 'ES256';
