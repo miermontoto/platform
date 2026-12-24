@@ -20,7 +20,7 @@ export const LOCAL_TRUNK_BRANCH_MAX_CHARS = 80;
 export const LOCAL_TRUNK_BODY_MAX_BYTES = 64 * 1024;
 
 export const TRUNK_BRANCH_NAMES: ReadonlySet<string> = new Set(['main', 'master', 'trunk', 'develop', 'dev', 'staging', 'production']);
-// un tronco con apellido de versión («staging-l12», «dev_v3») sigue siendo el tronco; «dev-login» es una rama.
+// un tronco con apellido de versión («staging-v2», «dev_v3») sigue siendo el tronco; «dev-login» es una rama.
 const TRUNK_VERSION_RE = /[-_][a-z]?\d+(?:\.\d+)*$/;
 
 /** ¿es la rama un tronco (o el de una versión)? */
