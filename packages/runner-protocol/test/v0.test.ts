@@ -18,7 +18,9 @@ import {
   isV0Attachments,
   v0AttachmentFileName,
   v0AttachmentPath,
+  v0BackendAnnounceOf,
   v0BackendInfoOf,
+  v0FeatureOfBackend,
   v0UnannouncedFields,
   type RunV0,
   type V0Attachment,
@@ -91,4 +93,28 @@ test('backend.info: solo sus dos claves con un valor corto; el resto de `claude 
   assert.deepEqual(v0BackendInfoOf({ auth_method: 'a b', api_provider: 'x'.repeat(65) }), null);
   assert.deepEqual(v0BackendInfoOf({ auth_method: 1 }), null);
   assert.equal(v0BackendInfoOf('claude.ai'), null);
+});
+
+test('varios backends (0.46): las features de cada uno con su id, ida y vuelta; las de otro no son suyas y lo que no tiene nombre no viaja', () => {
+  const codex = v0BackendAnnounceOf({
+    id: 'codex',
+    version: '0.177.4',
+    capabilities: [RUNNER_CAPABILITY.prompt, RUNNER_CAPABILITY.model, RUNNER_CAPABILITY.readShell, RUNNER_CAPABILITY.autonomy],
+    attestations: [{ id: 'closed_policy', by: 'conformance' }],
+    models: ['gpt-x'],
+  });
+  assert.deepEqual(codex, {
+    id: 'codex',
+    version: '0.177.4',
+    features: ['model', 'backend.codex.read_shell'],
+    attestations: [{ id: 'closed_policy', by: 'conformance' }],
+    models: ['gpt-x'],
+  });
+  assert.deepEqual(codex.features.map((f) => v0FeatureOfBackend('codex', f)), [V0_FEATURE.model, V0_FEATURE.readShell]);
+  assert.equal(v0FeatureOfBackend('codex', V0_FEATURE.readShell), null, 'la de claude no cuenta para codex');
+  assert.deepEqual(v0BackendAnnounceOf({ id: 'claude_code', version: null, capabilities: [RUNNER_CAPABILITY.readShell], attestations: [] }), {
+    id: 'claude_code',
+    features: [V0_FEATURE.readShell],
+    attestations: [],
+  });
 });
